@@ -36,9 +36,11 @@ ctxe train --dataset data/ctx-sft.jsonl --dry-run
 
 ## Status
 
-32 tests, no runtime dependencies, no trained weights included.
+35 tests, no runtime dependencies, no trained weights included.
 Strict content (skills, rules, facts, code fences) is `fidelity=exact`: assembled
-atomically and compressed byte-for-byte or not at all.
+atomically and compressed byte-for-byte or not at all. Skills also declare tools
+and resources; the assembler drops a skill whose tools are unavailable instead of
+sending a half-runnable procedure.
 Ranking is lexical (BM25-lite); embeddings are a planned, isolated channel.
 See `docs/ARCHITECTURE.md` and `docs/DISTILLATION.md`.
 

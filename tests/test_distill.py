@@ -50,7 +50,7 @@ class DistillTest(unittest.TestCase):
         out = HeuristicStudent().compress(self.pack, 800)
         report = verify_preservation(self.pack, out)
         self.assertTrue(report["ok"], report)
-        self.assertEqual(report["protected_blocks"], 3)
+        self.assertEqual(report["protected_blocks"], 4)  # index card + 3 body sections
 
     def test_code_fences_are_protected(self):
         text = "[context-pack] query=\"q\" budget=300 used=100 chunks=1\n--- [doc] sample @ x.md\nrun this:\n\n```bash\nctxe pack \"q\" --budget 600\n```\n"

@@ -41,6 +41,7 @@ TOOLS = [
                 "query": {"type": "string"},
                 "budget_tokens": {"type": "integer"},
                 "kinds": {"type": "array", "items": {"type": "string"}},
+                "available_tools": {"type": "array", "items": {"type": "string"}},
             },
             "required": ["query"],
         },
@@ -55,6 +56,7 @@ TOOLS = [
                 "text": {"type": "string"},
                 "max_tokens": {"type": "integer", "default": 400},
                 "model": {"type": "string", "default": "heuristic"},
+                "available_tools": {"type": "array", "items": {"type": "string"}},
             },
         },
     },
@@ -122,11 +124,15 @@ class McpServer:
                 str(args.get("query", "")),
                 budget_tokens=args.get("budget_tokens"),
                 kinds=args.get("kinds"),
+                available_tools=args.get("available_tools"),
             )
             return bundle.render()
         if name == "context_compress":
-            text = args.get("text") or self.engine.assemble(str(args.get("query", "")),
-                                                           budget_tokens=args.get("budget_tokens")).render()
+            text = args.get("text") or self.engine.assemble(
+                str(args.get("query", "")),
+                budget_tokens=args.get("budget_tokens"),
+                available_tools=args.get("available_tools"),
+            ).render()
             student = load_student(str(args.get("model", "heuristic")))
             compressed = student.compress(str(text), int(args.get("max_tokens", 400)))
             return compressed + "\n\n" + json.dumps(evaluate_compression(str(text), compressed))

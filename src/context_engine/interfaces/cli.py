@@ -116,6 +116,7 @@ def cmd_pack(args: argparse.Namespace) -> int:
         kinds=args.kind,
         scope=args.scope,
         on_protected_overflow="raise" if args.strict else "warn",
+        available_tools=args.tool,
     )
     if args.json:
         _print(bundle.to_dict())
@@ -294,6 +295,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--messages", action="store_true", help="emit OpenAI-style messages")
     p.add_argument("--out")
     p.add_argument("--strict", action="store_true", help="fail if protected content cannot fit")
+    p.add_argument("--tool", action="append", help="available tool name (repeatable); filters skills that need others")
     p.set_defaults(func=cmd_pack)
 
     p = sub.add_parser("compress", parents=[_common()], help="compress a pack with a student model")

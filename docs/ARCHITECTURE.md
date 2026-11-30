@@ -36,11 +36,28 @@ role in the prompt justifies a new kind.
 | Adapter | Input | Chunking rule |
 |---|---|---|
 | `memory` | `MEMORY.md`, `USER.md`, `memory/*.md` | markdown headings, packed to 1600 chars |
-| `skills` | `**/SKILL.md` | frontmatter (name/description) + heading sections |
+| `skills` | `**/SKILL.md` | frontmatter contract + index card + exact heading sections |
 | `session` | `*.jsonl` | windows of N turns / 2400 chars |
 | `files` | any text tree | markdown headings, extension + skip-dir filters |
 
-All four emit `ContextChunk`; none of them rank, budget or render. That logic lives
+### Skill contract
+
+SKILL.md follows the AgentSkills / OpenClaw frontmatter: `name` and `description`
+are required; `allowed-tools`, `command-tool`, `license`, `metadata` and the
+command-dispatch fields are optional. The adapter also extracts:
+
+- `required_tools`: `allowed-tools` entries (scope stripped: `Bash(git:*)` -> `Bash`),
+  `command-tool`, and `mcp__server__tool` references in the body;
+- `resources`: `scripts/`, `references/`, `assets/`, `agents/` pointers, checked
+  against the skill directory (`missing_resources` + `validation_errors` when absent).
+
+The card is `fidelity=exact` and carries name, when-to-use, tools, resources and
+path. It is cheap enough to survive any budget, so a dropped body never hides the
+fact that the skill exists or what it needs. Assembly with ``available_tools``
+drops groups whose tools are absent and records a warning instead of pretending
+the procedure is runnable.
+
+All four adapters emit `ContextChunk`; none of them rank, budget or render. That logic lives
 once, in `engine.py`, so every interface inherits identical behavior.
 
 ## 3. Scoring

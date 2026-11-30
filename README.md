@@ -182,7 +182,7 @@ class StudentContextModel(Protocol):
 
 | fidelity | 含义 | 典型来源 | 装配 | 蒸馏 |
 |---|---|---|---|---|
-| `exact` | 逐字保留 | 技能正文、规则、事实、代码块 | 整组进或整组丢，绝不截断 | 逐字保留，装不下就报错 |
+| `exact` | 逐字保留 | 技能正文、技能卡、规则、事实、代码块 | 整组进或整组丢，绝不截断 | 逐字保留，装不下就报错 |
 | `structured` | 保留键和结构 | 记忆、技能索引卡 | 可截断 | 可压缩 |
 | `compressible` | 可改写 | 会话、背景文档 | 可截断 | 可压缩 |
 
@@ -193,6 +193,34 @@ class StudentContextModel(Protocol):
 3. **压缩即报错**：protected 内容超过预算时 `ProtectionError`，不静默丢；`--allow-overflow` 才返回原文。
 4. **训练数据不碰技能**：`ctxe distill` 默认剔除 `exact` 正文，只蒸馏可压缩部分，并逐条校验 protected 块零丢失（`--require-integrity`）。
 5. **代码块保护**：``` 围栏内容整块保留，不做句子切分。
+
+### 技能不是纯文本：工具与资源
+
+SKILL.md 会声明工具（`allowed-tools`、`command-tool`、正文里的 `mcp__*`）和资源
+（`scripts/`、`references/`、`assets/`）。引擎按 AgentSkills / OpenClaw frontmatter 解析：
+
+- 必填 `name`、`description` 缺失会记 `validation_errors`，`ctxe stats` 里能看到 `invalid_skills`；
+- 工具名去掉作用域后保存（`Bash(git:*)` → `Bash`），资源指针检查是否真实存在；
+- 索引卡里直接带 `tools:` 和 `resources:`，正文被预算挤掉时模型仍知道要什么；
+- 装配时可传可用工具列表，技能需要的工具不在列表里就整组不装配，并给出 warning，
+  而不是让模型拿着半份流程去猜。
+
+```bash
+$ ctxe pack "部署失败怎么排查" --budget 1200 --tool Bash --tool read
+# available_tools 里没有技能声明的工具时：
+$ ctxe pack "部署失败怎么排查" --tool read --json | jq .warnings
+["skill group skill:deploy needs unavailable tools: Bash"]
+```
+
+索引卡长这样（`exact`，约 50 token）：
+
+```
+skill: deploy
+when: 部署失败时按序排查
+tools: Bash, mcp__git__push
+resources: scripts/check.py, references/rollback.md
+load: /path/to/skills/deploy/SKILL.md
+```
 
 ```bash
 # 技能正文放不下：装配给出 violation，压缩直接失败，而不是给模型半份技能
@@ -225,7 +253,7 @@ src/context_engine/
   distill/         # dataset / compress / train / evaluate / integrity
   interfaces/      # cli / http / mcp
 examples/          # demo 语料 + 配置
-tests/             # 32 个单元与端到端测试
+tests/             # 35 个单元与端到端测试
 docs/              # 架构、蒸馏、社区提案
 ```
 
@@ -238,7 +266,8 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
 覆盖：IR 往返、分块、四类 source、排序、去重、预算、截断、持久化、HTTP、MCP 全链路、蒸馏数据、压缩指标；
-以及技能原子性、`ProtectionError`、`allow-overflow`、代码块保留与 `verify_preservation` 零丢失校验。共 32 个测试。
+以及技能原子性、工具/资源解析与可用工具过滤、`ProtectionError`、`allow-overflow`、代码块保留与
+`verify_preservation` 零丢失校验。共 35 个测试。
 
 ## 现状与边界
 

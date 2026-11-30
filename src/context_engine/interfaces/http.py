@@ -50,6 +50,7 @@ class ContextAPI:
                 budget_tokens=body.get("budget") or body.get("budget_tokens"),
                 kinds=body.get("kinds") or body.get("kind"),
                 scope=body.get("scope"),
+                available_tools=body.get("available_tools"),
             )
             fmt = body.get("format", "text")
             if fmt == "json":
@@ -61,8 +62,11 @@ class ContextAPI:
         if path == "/v1/compress" and method == "POST":
             text = body.get("text")
             if not text:
-                text = self.engine.assemble(str(body.get("query", "")),
-                                            budget_tokens=body.get("budget")).render()
+                text = self.engine.assemble(
+                    str(body.get("query", "")),
+                    budget_tokens=body.get("budget"),
+                    available_tools=body.get("available_tools"),
+                ).render()
             student = load_student(str(body.get("model", "heuristic")))
             compressed = student.compress(str(text), int(body.get("max_tokens", 400)))
             return 200, {"text": compressed, "metrics": evaluate_compression(str(text), compressed)}

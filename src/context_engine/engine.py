@@ -13,6 +13,7 @@ from .errors import ProtectionError
 from .ir import ContextBundle, ContextChunk, Fidelity, Kind, PackedChunk
 from .rank import Ranker
 from .sources import build_source
+from .sources.skills import tool_name
 from .tokenizer import count_tokens, truncate_to_tokens
 
 
@@ -67,6 +68,11 @@ class ContextEngine:
             "sources": len(self.sources),
             "source_specs": [s.to_dict() for s in self.sources],
             "chunks": len(self.chunks),
+            "invalid_skills": len({
+                c.provenance.path
+                for c in self.chunks
+                if c.metadata.get("validation_errors") and c.provenance.path
+            }),
             "by_kind": counts,
             "tokens_by_kind": tokens,
             "total_tokens": sum(tokens.values()),
@@ -103,6 +109,7 @@ class ContextEngine:
         scope: str | None = None,
         min_score: float = 0.0,
         on_protected_overflow: str = "warn",
+        available_tools: Sequence[str] | None = None,
     ) -> ContextBundle:
         """Assemble a pack; chunks sharing ``group_id`` are atomic.
 
@@ -111,6 +118,11 @@ class ContextEngine:
         bundle carries a violation. ``on_protected_overflow="raise"`` turns that
         violation into a ``ProtectionError`` so a caller cannot accidentally send
         a half skill to a model.
+
+        ``available_tools`` filters skills whose declared tools (``allowed-tools``,
+        ``command-tool``, ``mcp__*``) are not present. Unknown tools are not a
+        license to hallucinate a procedure: the group is dropped and the bundle
+        gets a warning naming the missing tools.
         """
         budget = int(budget_tokens or self.config.budget_tokens)
         ranked = self.search(query, limit=len(self.chunks) or 1, kinds=kinds, scope=scope, min_score=min_score)
@@ -123,8 +135,23 @@ class ContextEngine:
             units.setdefault(key, []).append(item)
         ordered = sorted(units.items(), key=lambda kv: max(p.score for p in kv[1]), reverse=True)
 
+        tool_set = (
+            {tool_name(t).lower() for t in (available_tools or [])} if available_tools is not None else None
+        )
         used = 0
         for key, items in ordered:
+            required: set[str] = set()
+            for item in items:
+                required.update(str(t) for t in (item.chunk.metadata.get("required_tools") or []))
+            if tool_set is not None and required:
+                missing = sorted(t for t in required if t.lower() not in tool_set)
+                if missing:
+                    for item in items:
+                        dropped.append(
+                            {"id": item.chunk.id, "title": item.chunk.title, "reason": "missing_tools", "group": key}
+                        )
+                    bundle.warnings.append(f"skill group {key} needs unavailable tools: {', '.join(missing)}")
+                    continue
             protected = any(i.chunk.fidelity is Fidelity.EXACT for i in items)
             cost = sum(i.chunk.token_estimate + 12 for i in items)
             if used + cost <= budget:

@@ -168,6 +168,7 @@ class ContextBundle:
     used_tokens: int = 0
     dropped: list[dict[str, Any]] = field(default_factory=list)
     violations: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
     truncated: bool = False
 
     def __len__(self) -> int:
@@ -211,6 +212,7 @@ class ContextBundle:
             "used_tokens": self.used_tokens,
             "dropped": self.dropped,
             "violations": self.violations,
+            "warnings": self.warnings,
             "truncated": self.truncated,
             "chunks": [p.to_dict() for p in self.chunks],
             "text": self.render(),

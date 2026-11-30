@@ -51,8 +51,11 @@ class DemoEngineTest(unittest.TestCase):
         bundle = self.engine.assemble("上下文引擎 预算 去重", budget_tokens=80)
         self.assertLessEqual(bundle.used_tokens, 80)
         # The index card is cheap and survives; the exact body must not be cut.
-        exact = [p for p in bundle.chunks if p.chunk.fidelity.value == "exact"]
-        self.assertEqual(exact, [])
+        exact_bodies = [
+            p for p in bundle.chunks
+            if p.chunk.fidelity.value == "exact" and p.chunk.metadata.get("role") == "body"
+        ]
+        self.assertEqual(exact_bodies, [])
         self.assertTrue(bundle.violations)
         self.assertTrue(any(p.chunk.metadata.get("role") == "index" for p in bundle.chunks))
 
@@ -61,6 +64,29 @@ class DemoEngineTest(unittest.TestCase):
 
         with self.assertRaises(ProtectionError):
             self.engine.assemble("上下文引擎 预算 去重", budget_tokens=80, on_protected_overflow="raise")
+
+    def test_skill_is_filtered_by_available_tools(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "skills"
+            skill = root / "tooled"
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").write_text(
+                "---\nname: tooled\ndescription: needs bash\nallowed-tools:\n  - Bash\n---\n\n# Tooled\n\nRun it.\n",
+                encoding="utf-8",
+            )
+            cfg = load_config(ROOT / "examples" / "context-engine.toml")
+            cfg.sources = [SourceSpec(type="skills", path=str(root), priority=0.8)]
+            engine = ContextEngine.from_config(cfg)
+            engine.index()
+            missing = engine.assemble("run it", budget_tokens=500, available_tools=["read"])
+            self.assertEqual(missing.chunks, [])
+            self.assertTrue(any("Bash" in w for w in missing.warnings))
+            ok = engine.assemble("run it", budget_tokens=500, available_tools=["Bash(git:*)"])
+            self.assertTrue(ok.chunks)
+            self.assertTrue(any(p.chunk.metadata.get("role") == "body" for p in ok.chunks))
+            self.assertFalse(ok.warnings)
 
     def test_persistence_roundtrip(self):
         import tempfile

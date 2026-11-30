@@ -10,8 +10,8 @@ input : [context-pack] + K chunks (kind, title, source, body)
 target: <= N tokens, same provenance discipline
 ```
 
-Protected content is out of scope on purpose. A skill is a procedure; a
-paraphrased procedure is a bug. ``ctxe distill`` therefore drops `fidelity=exact`
+Protected content is out of scope on purpose. A skill is a procedure plus tool and
+resource references; a paraphrased procedure -- or a renamed tool -- is a bug. ``ctxe distill`` therefore drops `fidelity=exact`
 bodies from the target pack and keeps only their index cards, then verifies every
 protected block survives byte-for-byte (`verify_preservation`). `--include-exact`
 exists for experiments, not for production data.
