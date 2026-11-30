@@ -74,8 +74,12 @@ class Source:
     def __init__(self, spec):
         self.spec = spec
 
-    def scan(self) -> Iterable[ContextChunk]:  # pragma: no cover - interface
+    def scan(self, paths: Iterable[Path] | None = None) -> Iterable[ContextChunk]:  # pragma: no cover
+        raise NotImplementedError
+
+    def candidate_files(self) -> list[Path]:  # pragma: no cover - interface
+        """Every file this source could emit chunks from (for change detection)."""
         raise NotImplementedError
 
     def paths(self) -> list[Path]:
-        return [Path(p).expanduser() for p in self.spec.paths()]
+        return [Path(p).expanduser().resolve() for p in self.spec.paths()]

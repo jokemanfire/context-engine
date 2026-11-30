@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import threading
 from pathlib import Path
 
 from ..config import Config, default_config, load_config, openclaw_preset
@@ -246,6 +247,21 @@ def cmd_train(args: argparse.Namespace) -> int:
 
 def cmd_serve(args: argparse.Namespace) -> int:
     engine = _engine(args)
+    if args.watch:
+        def loop() -> None:
+            while True:
+                report = engine.refresh(force=True)
+                if report.get("changed"):
+                    print(
+                        f"context-engine: refreshed {report['changed']} file(s), "
+                        f"{report['chunks']} chunks",
+                        flush=True,
+                    )
+                time.sleep(max(0.2, args.watch_interval))
+
+        import time
+
+        threading.Thread(target=loop, daemon=True).start()
     http_api.serve(engine, host=args.host, port=args.port)
     return 0
 
@@ -371,6 +387,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("serve", parents=[_common()], help="HTTP/JSON interface")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8787)
+    p.add_argument("--watch", action="store_true", help="incrementally re-index changed files")
+    p.add_argument("--watch-interval", type=float, default=2.0)
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("mcp", parents=[_common()], help="MCP stdio server")

@@ -33,6 +33,9 @@ class ContextEngine:
         self.ranker = Ranker(self.config.kind_weights, self.config.mix, self.config.half_life_days)
         self.factories = build_factories(self.config.retrieval.plugins)
         self._pipelines: dict[tuple[str, ...], object] = {}
+        self._sources: list = []
+        self._signature: dict[str, tuple[float, int]] = {}
+        self._last_refresh = 0.0
         self.chunks: list[ContextChunk] = []
         self.indexed_at: float | None = None
 
@@ -44,8 +47,8 @@ class ContextEngine:
     def index(self) -> list[ContextChunk]:
         chunks: list[ContextChunk] = []
         seen: set[str] = set()
-        for spec in self.sources:
-            source = build_source(spec)
+        self._sources = [build_source(spec) for spec in self.sources]
+        for source in self._sources:
             for chunk in source.scan():
                 if not chunk.content.strip() or chunk.id in seen:
                     continue
@@ -54,8 +57,67 @@ class ContextEngine:
         chunks.sort(key=lambda c: (c.kind.value, c.title))
         self.chunks = chunks
         self.indexed_at = time.time()
+        self._signature = self._compute_signature()
         self._pipelines.clear()
         return chunks
+
+    # -- live refresh -----------------------------------------------------
+    def _compute_signature(self) -> dict[str, tuple[float, int]]:
+        signature: dict[str, tuple[float, int]] = {}
+        for source in self._sources:
+            for path in source.candidate_files():
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                signature[str(path)] = (stat.st_mtime, stat.st_size)
+        return signature
+
+    def refresh(self, force: bool = False) -> dict:
+        """Incrementally re-scan changed files.
+
+        Session transcripts grow every turn; re-reading only files whose
+        (mtime, size) changed keeps a long conversation cheap to re-index. Chunks
+        from a changed path are replaced; everything else is untouched.
+        """
+        if not self.chunks:
+            self.index()
+            return {"changed": 0, "chunks": len(self.chunks), "full": True}
+        now = time.monotonic()
+        if not force and now - self._last_refresh < max(0.0, self.config.refresh_interval_seconds):
+            return {"changed": 0, "chunks": len(self.chunks), "throttled": True}
+        self._last_refresh = now
+
+        new_signature = self._compute_signature()
+        changed = {p for p, sig in new_signature.items() if self._signature.get(p) != sig}
+        removed = set(self._signature) - set(new_signature)
+        touched = changed | removed
+        if not touched:
+            self._signature = new_signature
+            return {"changed": 0, "chunks": len(self.chunks)}
+
+        fresh: list[ContextChunk] = []
+        wanted = [Path(p) for p in changed]
+        for source in self._sources:
+            fresh.extend(source.scan(paths=wanted))
+        kept = [c for c in self.chunks if not (c.provenance.path in touched)]
+        seen: set[str] = set()
+        merged: list[ContextChunk] = []
+        for chunk in kept + fresh:
+            if not chunk.content.strip() or chunk.id in seen:
+                continue
+            seen.add(chunk.id)
+            merged.append(chunk)
+        merged.sort(key=lambda c: (c.kind.value, c.title))
+        self.chunks = merged
+        self._signature = new_signature
+        self.indexed_at = time.time()
+        self._pipelines.clear()
+        return {
+            "changed": len(changed),
+            "removed": len(removed),
+            "chunks": len(self.chunks),
+        }
 
     def ensure_index(self) -> list[ContextChunk]:
         if not self.chunks:
@@ -122,6 +184,8 @@ class ContextEngine:
         strategies: Sequence[str] | None = None,
     ) -> list[PackedChunk]:
         self.ensure_index()
+        if self.config.auto_refresh:
+            self.refresh()
         wanted = _as_kinds(kinds)
         pool = [
             c

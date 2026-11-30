@@ -131,17 +131,28 @@ def extract_contract(meta: dict[str, Any], body: str, skill_file: Path) -> dict[
 class SkillsSource(Source):
     type = "skills"
 
-    def scan(self) -> Iterable[ContextChunk]:
-        max_chars = int(self.spec.options.get("max_chars", 1600))
-        emit_cards = bool(self.spec.options.get("cards", True))
+    def candidate_files(self) -> list[Path]:
+        files: list[Path] = []
         seen: set[Path] = set()
         for root in self.paths():
             if not root.exists():
                 continue
             for skill_file in sorted(root.rglob("SKILL.md")):
-                if skill_file in seen:
+                resolved = skill_file.resolve()
+                if resolved in seen:
                     continue
-                seen.add(skill_file)
+                seen.add(resolved)
+                files.append(resolved)
+        return files
+
+    def scan(self, paths: Iterable[Path] | None = None) -> Iterable[ContextChunk]:
+        max_chars = int(self.spec.options.get("max_chars", 1600))
+        emit_cards = bool(self.spec.options.get("cards", True))
+        wanted = {Path(p).resolve() for p in paths} if paths is not None else None
+        for skill_file in self.candidate_files():
+            if wanted is not None and skill_file not in wanted:
+                continue
+            if True:
                 text = read_text(skill_file)
                 if not text.strip():
                     continue

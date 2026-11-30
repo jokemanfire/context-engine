@@ -176,6 +176,30 @@ class StudentContextModel(Protocol):
 
 `HeuristicStudent` 是无依赖基线（也是默认 teacher），`TransformersStudent` 加载蒸馏后的 checkpoint。**仓库没有声称已经训练出可用的生产小模型**——训练脚本、数据管线、评测口径是完整的，权重需要你自己跑。
 
+## 会话是动态的：增量刷新
+
+会话 JSONL 每轮都在长。引擎不要求你重启进程，也不每次全量重建：
+
+- 每个文件记 `(mtime, size)` 指纹；
+- `engine.refresh()` 只重扫变化的文件，按 `provenance.path` 替换那部分块，其余块原样保留；
+- 删除文件时，对应块一起移除；
+- 可配置查询前自动刷新（带节流）：
+
+```toml
+[engine]
+auto_refresh = true
+refresh_interval_seconds = 2.0
+```
+
+长驻 HTTP 服务还可以显式开一个刷新循环：
+
+```bash
+ctxe serve --port 8787 --watch --watch-interval 2
+# 或 POST /v1/reindex 触发一次增量刷新
+```
+
+粒度是**文件级**：一个 JSONL 追加一行，就重算该文件的会话窗口（所以最后那个窗口会吸收新 turn，而不是每轮多出一个碎片块）。这不是流式数据库；如果单个会话文件特别大，按会话切文件比调大窗口更划算。
+
 ## 检索是插件，不是内建真理
 
 BM25 和向量检索各有硬伤：前者对不上同义改写，后者把 `ctx_engine` 和 `ctx-engine` 混为一谈，
@@ -289,7 +313,7 @@ src/context_engine/
   distill/         # dataset / compress / train / evaluate / integrity
   interfaces/      # cli / http / mcp
 examples/          # demo 语料 + 配置
-tests/             # 45 个单元与端到端测试
+tests/             # 51 个单元与端到端测试
 docs/              # 架构、蒸馏、社区提案
 ```
 
@@ -303,7 +327,8 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 
 覆盖：IR 往返、分块、四类 source、排序、去重、预算、截断、持久化、HTTP、MCP 全链路、蒸馏数据、压缩指标；
 以及技能原子性、工具/资源解析与可用工具过滤、`ProtectionError`、`allow-overflow`、代码块保留与
-`verify_preservation` 零丢失校验。检索契约、实体关联、融合排序与插件加载。共 45 个测试。
+`verify_preservation` 零丢失校验。检索契约、实体关联、融合排序与插件加载。增量刷新：追加/修改/删除、
+自动刷新节流。共 51 个测试。
 
 ## 现状与边界
 

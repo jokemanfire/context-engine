@@ -12,7 +12,7 @@ from .base import Source, read_text, split_markdown
 def _expand(paths: list[str]) -> list[Path]:
     files: list[Path] = []
     for raw in paths:
-        p = Path(raw).expanduser()
+        p = Path(raw).expanduser().resolve()
         if p.is_dir():
             files.extend(sorted(p.glob("*.md")))
         elif p.is_file():
@@ -23,9 +23,15 @@ def _expand(paths: list[str]) -> list[Path]:
 class MemorySource(Source):
     type = "memory"
 
-    def scan(self) -> Iterable[ContextChunk]:
+    def candidate_files(self) -> list[Path]:
+        return _expand(self.spec.paths())
+
+    def scan(self, paths: Iterable[Path] | None = None) -> Iterable[ContextChunk]:
         max_chars = int(self.spec.options.get("max_chars", 1600))
-        for path in _expand(self.spec.paths()):
+        wanted = {Path(p).resolve() for p in paths} if paths is not None else None
+        for path in self.candidate_files():
+            if wanted is not None and path not in wanted:
+                continue
             text = read_text(path)
             if not text.strip():
                 continue

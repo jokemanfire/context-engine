@@ -36,7 +36,9 @@ ctxe train --dataset data/ctx-sft.jsonl --dry-run
 
 ## Status
 
-45 tests, no runtime dependencies, no trained weights included.
+51 tests, no runtime dependencies, no trained weights included.
+Session transcripts are indexed incrementally: file `(mtime, size)` signatures,
+per-file chunk replacement, optional throttled auto-refresh and `serve --watch`.
 Retrieval is pluggable (BM25 / entity graph / vector baseline / `module:Class`
 plugins) with explainable weighted or RRF fusion.
 Strict content (skills, rules, facts, code fences) is `fidelity=exact`: assembled

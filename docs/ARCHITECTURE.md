@@ -116,12 +116,25 @@ in `bundle.to_dict()["chunks"][i]["provenance"]`.
 | Different context model | implement `compress(text, max_tokens)` | change the CLI per model |
 | New interface | call `engine.search/assemble` | reimplement ranking |
 
-## 6. Persistence
+## 6. Persistence and live refresh
 
 `engine.save(path)` writes versioned JSON (`chunks` + `indexed_at`).
-`engine.load(path)` restores it. There is no background watcher yet: indexes are
-rebuilt on process start (`ctxe index`, `ctxe serve`, MCP boot). For a long-running
-server, `POST /v1/reindex` refreshes under a lock.
+`engine.load(path)` restores it.
+
+Long-running processes do not rebuild the whole index. Each source exposes
+`candidate_files()`; the engine stores `(mtime, size)` per file and `refresh()`
+re-scans only changed files, replacing chunks by `provenance.path` and removing
+chunks for deleted files. Chunks from untouched files keep their identity.
+
+Two triggers:
+
+- `[engine] auto_refresh = true` + `refresh_interval_seconds`: `search()` refreshes
+  before ranking, throttled by monotonic time;
+- explicit `ctxe serve --watch` loop or `POST /v1/reindex` under the server lock.
+
+Granularity is a file. Appending one line to a session JSONL re-windows that file,
+so the tail window absorbs the new turn instead of adding a fragment per turn.
+This is not a streaming store; rotate very large transcripts by session.
 
 ## 7. Failure modes
 

@@ -39,8 +39,8 @@ class ContextAPI:
             return 200, {"sources": [s.to_dict() for s in self.engine.sources]}
         if path == "/v1/reindex" and method == "POST":
             with self.lock:
-                chunks = self.engine.index()
-            return 200, {"status": "reindexed", "chunks": len(chunks)}
+                report = self.engine.refresh(force=True)
+            return 200, {"status": "reindexed", **report}
         if path == "/v1/search":
             payload = body if method == "POST" else query
             q = str(payload.get("q") or payload.get("query") or "")

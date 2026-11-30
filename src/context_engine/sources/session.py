@@ -53,15 +53,23 @@ def _message(entry: dict[str, Any]) -> tuple[str, str, float | None]:
 class SessionSource(Source):
     type = "session"
 
-    def scan(self) -> Iterable[ContextChunk]:
-        window = int(self.spec.options.get("window", 6))
-        max_chars = int(self.spec.options.get("max_chars", 2400))
+    def candidate_files(self) -> list[Path]:
+        files: list[Path] = []
         for root in self.paths():
             if not root.exists():
                 continue
-            files = sorted(root.rglob("*.jsonl")) if root.is_dir() else [root]
-            for path in files:
-                yield from self._scan_file(path, window, max_chars)
+            found = sorted(root.rglob("*.jsonl")) if root.is_dir() else [root]
+            files.extend(p.resolve() for p in found)
+        return files
+
+    def scan(self, paths: Iterable[Path] | None = None) -> Iterable[ContextChunk]:
+        window = int(self.spec.options.get("window", 6))
+        max_chars = int(self.spec.options.get("max_chars", 2400))
+        wanted = {Path(p).resolve() for p in paths} if paths is not None else None
+        for path in self.candidate_files():
+            if wanted is not None and path not in wanted:
+                continue
+            yield from self._scan_file(path, window, max_chars)
 
     def _scan_file(self, path: Path, window: int, max_chars: int) -> Iterable[ContextChunk]:
         text = read_text(path)

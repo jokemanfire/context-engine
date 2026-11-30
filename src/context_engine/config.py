@@ -88,6 +88,8 @@ class EngineConfig:
     kind_weights: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_KIND_WEIGHTS))
     mix: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_MIX))
     retrieval: RetrievalConfig = field(default_factory=RetrievalConfig)
+    auto_refresh: bool = False
+    refresh_interval_seconds: float = 2.0
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "EngineConfig":
@@ -95,6 +97,10 @@ class EngineConfig:
         for key in ("budget_tokens", "dup_threshold", "half_life_days"):
             if key in data:
                 setattr(cfg, key, float(data[key]) if key != "budget_tokens" else int(data[key]))
+        if "auto_refresh" in data:
+            cfg.auto_refresh = bool(data["auto_refresh"])
+        if "refresh_interval_seconds" in data:
+            cfg.refresh_interval_seconds = float(data["refresh_interval_seconds"])
         if isinstance(data.get("kind_weights"), dict):
             cfg.kind_weights.update({str(k): float(v) for k, v in data["kind_weights"].items()})
         if isinstance(data.get("mix"), dict):
@@ -111,6 +117,8 @@ class EngineConfig:
             "kind_weights": self.kind_weights,
             "mix": self.mix,
             "retrieval": self.retrieval.to_dict(),
+            "auto_refresh": self.auto_refresh,
+            "refresh_interval_seconds": self.refresh_interval_seconds,
         }
 
 
@@ -145,6 +153,8 @@ class Config:
             f"budget_tokens = {int(self.engine.budget_tokens)}",
             f"dup_threshold = {self.engine.dup_threshold:.2f}",
             f"half_life_days = {self.engine.half_life_days:.1f}",
+            f"auto_refresh = {'true' if self.engine.auto_refresh else 'false'}",
+            f"refresh_interval_seconds = {self.engine.refresh_interval_seconds:.1f}",
             "",
             "[engine.kind_weights]",
         ]
