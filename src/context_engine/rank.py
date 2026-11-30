@@ -73,16 +73,31 @@ class Ranker:
             self.mix.update({str(k): float(v) for k, v in mix.items()})
         self.half_life_days = max(0.1, float(half_life_days))
 
-    def score(self, query: str, chunks: list[ContextChunk], now: float | None = None) -> list[PackedChunk]:
+    def score(
+        self,
+        query: str,
+        chunks: list[ContextChunk],
+        now: float | None = None,
+        relevance: dict[str, float] | None = None,
+    ) -> list[PackedChunk]:
+        """Blend retrieval relevance with context policy.
+
+        ``relevance`` comes from the pluggable retrieval pipeline and is already
+        in [0, 1]. When omitted, BM25 is computed here for backwards compatibility
+        with direct ``Ranker`` callers.
+        """
         now = time.time() if now is None else now
         q_tokens = tokenize(query)
-        docs = [tokenize(c.title + "\n" + c.content) for c in chunks]
-        raw = bm25(q_tokens, docs)
-        packed: list[PackedChunk] = []
-        for chunk, rel in zip(chunks, raw):
+        if relevance is None:
+            docs = [tokenize(c.title + "\n" + c.content) for c in chunks]
+            raw = bm25(q_tokens, docs)
             # Absolute saturation, not batch normalisation: a weak-only match
             # must not look like a perfect match just because it is the best one.
-            relevance = rel / (rel + 1.0)
+            relevance = {c.id: rel / (rel + 1.0) for c, rel in zip(chunks, raw)}
+        packed: list[PackedChunk] = []
+        for chunk in chunks:
+            rel = relevance.get(chunk.id, 0.0)
+            relevance_score = min(1.0, max(0.0, rel))
             kind_w = self.kind_weights.get(chunk.kind.value, 0.5)
             stamp = chunk.updated_at or chunk.provenance.mtime
             if stamp:
@@ -96,7 +111,7 @@ class Ranker:
             else:
                 m = self.mix
                 score = (
-                    m["relevance"] * relevance
+                    m["relevance"] * relevance_score
                     + m["kind"] * kind_w
                     + m["recency"] * recency
                     + m["priority"] * priority

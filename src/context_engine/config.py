@@ -13,6 +13,7 @@ except ModuleNotFoundError:  # pragma: no cover - Python 3.10
     import tomli as tomllib  # type: ignore[no-redef]
 
 from .rank import DEFAULT_KIND_WEIGHTS, DEFAULT_MIX
+from .retrieval import RetrievalConfig
 
 
 @dataclass
@@ -86,6 +87,7 @@ class EngineConfig:
     half_life_days: float = 30.0
     kind_weights: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_KIND_WEIGHTS))
     mix: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_MIX))
+    retrieval: RetrievalConfig = field(default_factory=RetrievalConfig)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "EngineConfig":
@@ -97,6 +99,8 @@ class EngineConfig:
             cfg.kind_weights.update({str(k): float(v) for k, v in data["kind_weights"].items()})
         if isinstance(data.get("mix"), dict):
             cfg.mix.update({str(k): float(v) for k, v in data["mix"].items()})
+        if isinstance(data.get("retrieval"), dict):
+            cfg.retrieval = RetrievalConfig.from_dict(data["retrieval"])
         return cfg
 
     def to_dict(self) -> dict[str, Any]:
@@ -106,6 +110,7 @@ class EngineConfig:
             "half_life_days": self.half_life_days,
             "kind_weights": self.kind_weights,
             "mix": self.mix,
+            "retrieval": self.retrieval.to_dict(),
         }
 
 
@@ -126,6 +131,8 @@ class Config:
                 spec.path = _rebase(spec.path, base)
             sources.append(spec)
         engine = EngineConfig.from_dict(data.get("engine", {}))
+        if isinstance(data.get("retrieval"), dict):
+            engine.retrieval = RetrievalConfig.from_dict(data["retrieval"])
         return cls(sources=sources, engine=engine, name=data.get("name", "context-engine"), path=path)
 
     def to_toml(self) -> str:
@@ -147,6 +154,20 @@ class Config:
         lines.append("[engine.mix]")
         for key, value in self.engine.mix.items():
             lines.append(f"{key} = {float(value):.2f}")
+        lines.append("")
+        lines.append("[retrieval]")
+        rendered = ", ".join('"%s"' % _esc(s) for s in self.engine.retrieval.strategies)
+        lines.append(f"strategies = [{rendered}]")
+        lines.append(f'fusion = "{_esc(self.engine.retrieval.fusion)}"')
+        lines.append(f"rrf_k = {int(self.engine.retrieval.rrf_k)}")
+        if self.engine.retrieval.plugins:
+            plugins = ", ".join('"%s"' % _esc(p) for p in self.engine.retrieval.plugins)
+            lines.append(f"plugins = [{plugins}]")
+        if self.engine.retrieval.weights:
+            lines.append("")
+            lines.append("[retrieval.weights]")
+            for name, weight in self.engine.retrieval.weights.items():
+                lines.append(f"{name} = {float(weight):.2f}")
         lines.append("")
         for spec in self.sources:
             lines.append(spec.to_toml())

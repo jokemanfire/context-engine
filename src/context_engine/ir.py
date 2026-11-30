@@ -153,9 +153,10 @@ class ContextChunk:
 class PackedChunk:
     chunk: ContextChunk
     score: float = 0.0
+    explain: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"score": round(self.score, 4), **self.chunk.to_dict()}
+        return {"score": round(self.score, 4), "explain": self.explain, **self.chunk.to_dict()}
 
 
 @dataclass

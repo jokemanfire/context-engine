@@ -30,6 +30,11 @@ class ContextAPI:
             return 200, {"status": "ok", "chunks": len(self.engine.chunks)}
         if path == "/v1/stats":
             return 200, self.engine.stats()
+        if path == "/v1/retrievers":
+            return 200, {
+                "available": self.engine.available_retrievers(),
+                "configured": self.engine.config.retrieval.to_dict(),
+            }
         if path == "/v1/sources":
             return 200, {"sources": [s.to_dict() for s in self.engine.sources]}
         if path == "/v1/reindex" and method == "POST":
@@ -41,7 +46,13 @@ class ContextAPI:
             q = str(payload.get("q") or payload.get("query") or "")
             limit = int(payload.get("limit", payload.get("k", 8)))
             kinds = payload.get("kind") or payload.get("kinds")
-            hits = self.engine.search(q, limit=limit, kinds=kinds, scope=payload.get("scope"))
+            hits = self.engine.search(
+                q,
+                limit=limit,
+                kinds=kinds,
+                scope=payload.get("scope"),
+                strategies=payload.get("strategies") or payload.get("strategy"),
+            )
             return 200, {"query": q, "hits": [h.to_dict() for h in hits]}
         if path == "/v1/assemble" and method == "POST":
             q = str(body.get("query") or "")
@@ -51,6 +62,7 @@ class ContextAPI:
                 kinds=body.get("kinds") or body.get("kind"),
                 scope=body.get("scope"),
                 available_tools=body.get("available_tools"),
+                strategies=body.get("strategies"),
             )
             fmt = body.get("format", "text")
             if fmt == "json":

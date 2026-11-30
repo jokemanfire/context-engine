@@ -28,6 +28,7 @@ TOOLS = [
                 "query": {"type": "string"},
                 "limit": {"type": "integer", "default": 8},
                 "kinds": {"type": "array", "items": {"type": "string"}},
+                "strategies": {"type": "array", "items": {"type": "string"}},
             },
             "required": ["query"],
         },
@@ -42,6 +43,7 @@ TOOLS = [
                 "budget_tokens": {"type": "integer"},
                 "kinds": {"type": "array", "items": {"type": "string"}},
                 "available_tools": {"type": "array", "items": {"type": "string"}},
+                "strategies": {"type": "array", "items": {"type": "string"}},
             },
             "required": ["query"],
         },
@@ -117,6 +119,7 @@ class McpServer:
                 str(args.get("query", "")),
                 limit=int(args.get("limit", 8)),
                 kinds=args.get("kinds"),
+                strategies=args.get("strategies"),
             )
             return json.dumps([h.to_dict() for h in hits], ensure_ascii=False, indent=1)
         if name == "context_assemble":
@@ -125,6 +128,7 @@ class McpServer:
                 budget_tokens=args.get("budget_tokens"),
                 kinds=args.get("kinds"),
                 available_tools=args.get("available_tools"),
+                strategies=args.get("strategies"),
             )
             return bundle.render()
         if name == "context_compress":

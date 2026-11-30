@@ -12,6 +12,7 @@ from .dedup import dedupe
 from .errors import ProtectionError
 from .ir import ContextBundle, ContextChunk, Fidelity, Kind, PackedChunk
 from .rank import Ranker
+from .retrieval import RetrievalConfig, RetrievalHit, build_factories, build_pipeline
 from .sources import build_source
 from .sources.skills import tool_name
 from .tokenizer import count_tokens, truncate_to_tokens
@@ -30,6 +31,8 @@ class ContextEngine:
         self.sources = list(sources or [])
         self.config = config or EngineConfig()
         self.ranker = Ranker(self.config.kind_weights, self.config.mix, self.config.half_life_days)
+        self.factories = build_factories(self.config.retrieval.plugins)
+        self._pipelines: dict[tuple[str, ...], object] = {}
         self.chunks: list[ContextChunk] = []
         self.indexed_at: float | None = None
 
@@ -51,12 +54,39 @@ class ContextEngine:
         chunks.sort(key=lambda c: (c.kind.value, c.title))
         self.chunks = chunks
         self.indexed_at = time.time()
+        self._pipelines.clear()
         return chunks
 
     def ensure_index(self) -> list[ContextChunk]:
         if not self.chunks:
             self.index()
         return self.chunks
+
+    # -- retrieval plugins ------------------------------------------------
+    def register_retriever(self, name: str, factory) -> None:
+        """Register a retriever instance/class at runtime (no config reload)."""
+        self.factories[name] = factory
+        self._pipelines.clear()
+
+    def available_retrievers(self) -> list[str]:
+        return sorted(self.factories)
+
+    def _pipeline(self, strategies: Sequence[str] | None = None):
+        names = tuple(strategies or self.config.retrieval.strategies or ["bm25"])
+        cached = self._pipelines.get(names)
+        if cached is not None:
+            return cached
+        cfg = RetrievalConfig(
+            strategies=list(names),
+            fusion=self.config.retrieval.fusion,
+            weights=self.config.retrieval.weights,
+            plugins=self.config.retrieval.plugins,
+            rrf_k=self.config.retrieval.rrf_k,
+        )
+        pipeline = build_pipeline(cfg, self.factories)
+        pipeline.index(self.chunks)
+        self._pipelines[names] = pipeline
+        return pipeline
 
     def stats(self) -> dict:
         counts: dict[str, int] = {}
@@ -76,6 +106,7 @@ class ContextEngine:
             "by_kind": counts,
             "tokens_by_kind": tokens,
             "total_tokens": sum(tokens.values()),
+            "retrieval": {**self.config.retrieval.to_dict(), "available": self.available_retrievers()},
             "indexed_at": self.indexed_at,
             "config": self.config.to_dict(),
         }
@@ -88,6 +119,7 @@ class ContextEngine:
         kinds: Sequence[str] | str | None = None,
         scope: str | None = None,
         min_score: float = 0.0,
+        strategies: Sequence[str] | None = None,
     ) -> list[PackedChunk]:
         self.ensure_index()
         wanted = _as_kinds(kinds)
@@ -98,7 +130,14 @@ class ContextEngine:
         ]
         if not pool:
             return []
-        ranked = self.ranker.score(query, pool)
+        hits: list[RetrievalHit] = []
+        if query.strip():
+            hits = self._pipeline(strategies).search(query, limit=len(pool))
+        relevance = {hit.chunk_id: hit.score for hit in hits}
+        ranked = self.ranker.score(query, pool, relevance=relevance)
+        explanations = {hit.chunk_id: {"strategy": hit.strategy, **hit.explain} for hit in hits}
+        for packed in ranked:
+            packed.explain = explanations.get(packed.chunk.id, {})
         return [p for p in ranked if p.score >= min_score][: max(0, limit)]
 
     def assemble(
@@ -110,6 +149,7 @@ class ContextEngine:
         min_score: float = 0.0,
         on_protected_overflow: str = "warn",
         available_tools: Sequence[str] | None = None,
+        strategies: Sequence[str] | None = None,
     ) -> ContextBundle:
         """Assemble a pack; chunks sharing ``group_id`` are atomic.
 
@@ -125,7 +165,14 @@ class ContextEngine:
         gets a warning naming the missing tools.
         """
         budget = int(budget_tokens or self.config.budget_tokens)
-        ranked = self.search(query, limit=len(self.chunks) or 1, kinds=kinds, scope=scope, min_score=min_score)
+        ranked = self.search(
+            query,
+            limit=len(self.chunks) or 1,
+            kinds=kinds,
+            scope=scope,
+            min_score=min_score,
+            strategies=strategies,
+        )
         unique, dropped = dedupe(ranked, self.config.dup_threshold)
         bundle = ContextBundle(query=query, budget_tokens=budget, dropped=list(dropped))
 

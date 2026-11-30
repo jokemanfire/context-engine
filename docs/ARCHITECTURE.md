@@ -60,7 +60,14 @@ the procedure is runnable.
 All four adapters emit `ContextChunk`; none of them rank, budget or render. That logic lives
 once, in `engine.py`, so every interface inherits identical behavior.
 
-## 3. Scoring
+## 3. Retrieval, then scoring
+
+Retrieval is a plugin channel (`retrieval.py`): `bm25`, `entity`, `hash-vector`,
+or anything implementing `index()`/`search()` and loaded from `module:Class`.
+Channels return calibrated `[0,1]` relevance; they never touch policy or budget.
+Multiple channels fuse with weighted scores or RRF.
+
+Only then does the ranker blend policy:
 
 ```
 score = 0.45 * relevance          # BM25-lite, CJK unigrams+bigrams
@@ -103,6 +110,7 @@ in `bundle.to_dict()["chunks"][i]["provenance"]`.
 | Want to change | Do this | Do not |
 |---|---|---|
 | New storage format | add `sources/X.py`, map to an existing `Kind` | add a parallel retriever |
+| New retrieval signal | implement `Retriever`, configure `[retrieval]` | edit `Ranker` |
 | Exact tokens | `set_tokenizer(fn)` | fork the budget logic |
 | Semantic retrieval | add an embedding channel to `Ranker` | bypass the bundle |
 | Different context model | implement `compress(text, max_tokens)` | change the CLI per model |

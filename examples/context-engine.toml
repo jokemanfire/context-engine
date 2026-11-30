@@ -20,6 +20,15 @@ kind = 0.25
 recency = 0.15
 priority = 0.15
 
+[retrieval]
+strategies = ["bm25", "entity"]
+fusion = "weighted"
+rrf_k = 60
+
+[retrieval.weights]
+bm25 = 1.0
+entity = 0.6
+
 [[sources]]
 type = "memory"
 path = ["demo_data/memory/MEMORY.md", "demo_data/memory/USER.md", "demo_data/memory"]

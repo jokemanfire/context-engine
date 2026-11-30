@@ -176,6 +176,41 @@ class StudentContextModel(Protocol):
 
 `HeuristicStudent` 是无依赖基线（也是默认 teacher），`TransformersStudent` 加载蒸馏后的 checkpoint。**仓库没有声称已经训练出可用的生产小模型**——训练脚本、数据管线、评测口径是完整的，权重需要你自己跑。
 
+## 检索是插件，不是内建真理
+
+BM25 和向量检索各有硬伤：前者对不上同义改写，后者把 `ctx_engine` 和 `ctx-engine` 混为一谈，
+两者都表达不了「这两块在讲同一个实体」。所以检索被拆成可插拔通道：
+
+```toml
+[retrieval]
+strategies = ["bm25", "entity"]   # 内置还有 hash-vector
+fusion = "weighted"               # weighted | rrf
+
+[retrieval.weights]
+bm25 = 1.0
+entity = 0.6
+```
+
+- `bm25`：词面精确匹配；
+- `entity`：标识符/路径/版本/中文术语 + 共现图，查询实体一跳扩展，能给出「为什么相关」；
+- `hash-vector`：离线字符 n-gram 余弦，证明向量通道的位置；
+- 自己的 embedding / reranker / 图数据库，实现 `index()` + `search()` 两 method 即可：
+
+```toml
+[retrieval]
+strategies = ["bm25", "entity", "embedding"]
+plugins = ["mypkg.retrieval:EmbeddingRetriever"]
+```
+
+```bash
+ctxe retrievers
+ctxe search "上下文引擎 预算" --explain
+```
+
+`--explain` 会显示每个通道的 score / rank / contribution；HTTP `POST /v1/search` 和 MCP
+`context_search` 同样接受 `strategies`，返回 `explain`。插件是普通 Python 代码，没有沙箱，
+只加载可信来源。详见 [docs/RETRIEVAL.md](docs/RETRIEVAL.md)。
+
 ## 技能不会被蒸馏吃掉
 
 技能是严格过程，不能"大概压缩一下"。引擎给每块内容标 `fidelity`：
@@ -245,7 +280,8 @@ error: protected group skill:context-engineering needs 236 tokens, 15 left (budg
 src/context_engine/
   ir.py            # ContextChunk / Provenance / ContextBundle
   engine.py        # index / search / assemble / persist
-  rank.py          # BM25-lite + kind/recency/priority
+  rank.py          # kind/recency/priority 策略混合
+  retrieval.py     # 可插拔检索：bm25 / entity / hash-vector / 插件 + 融合
   dedup.py         # 近重复抑制
   tokenizer.py     # 混合中英 token 估算（可替换）
   errors.py        # ProtectionError：严格内容不可降级
@@ -253,7 +289,7 @@ src/context_engine/
   distill/         # dataset / compress / train / evaluate / integrity
   interfaces/      # cli / http / mcp
 examples/          # demo 语料 + 配置
-tests/             # 35 个单元与端到端测试
+tests/             # 44 个单元与端到端测试
 docs/              # 架构、蒸馏、社区提案
 ```
 
@@ -267,12 +303,12 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 
 覆盖：IR 往返、分块、四类 source、排序、去重、预算、截断、持久化、HTTP、MCP 全链路、蒸馏数据、压缩指标；
 以及技能原子性、工具/资源解析与可用工具过滤、`ProtectionError`、`allow-overflow`、代码块保留与
-`verify_preservation` 零丢失校验。共 35 个测试。
+`verify_preservation` 零丢失校验。检索契约、实体关联、融合排序与插件加载。共 44 个测试。
 
 ## 现状与边界
 
 - token 估算是启发式（1 CJK ≈ 1 token，4 其它字符 ≈ 1 token），可通过 `set_tokenizer()` 换成 tiktoken / 厂商 tokenizer。
-- 检索是词法 BM25-lite，**没有向量检索**；接口已隔离，后续可加 embedding 通道而不动上层。
+- 内置检索是词法 BM25、实体图和字符 n-gram 向量；真正的 embedding 以插件接入，不动上层。
 - 蒸馏的默认 teacher 是抽取式基线，不是大模型；换成任意 LLM 只需实现 `compress()`。
 - 评测指标（压缩比、fact recall）是便宜可复现的代理指标，不是人工评测。
 
@@ -281,5 +317,6 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 Apache-2.0。社区贡献路径、以及「是否适合进入通明湖社区」的提案与待决问题见 [docs/PROPOSAL.md](docs/PROPOSAL.md)。
 
 - 设计说明：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- 检索插件：[docs/RETRIEVAL.md](docs/RETRIEVAL.md)
 - 蒸馏细节：[docs/DISTILLATION.md](docs/DISTILLATION.md)
 - 贡献指南：[CONTRIBUTING.md](CONTRIBUTING.md)

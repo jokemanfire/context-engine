@@ -47,6 +47,14 @@ class HttpTest(unittest.TestCase):
         stats = self._get("/v1/stats")
         self.assertGreater(stats["chunks"], 0)
 
+    def test_retrievers_endpoint_and_strategy_override(self):
+        data = self._get("/v1/retrievers")
+        self.assertIn("bm25", data["available"])
+        self.assertEqual(data["configured"]["strategies"], ["bm25", "entity"])
+        hits = self._post("/v1/search", {"query": "上下文引擎", "limit": 2, "strategies": ["entity"]})["hits"]
+        self.assertEqual(len(hits), 2)
+        self.assertEqual(hits[0]["explain"]["strategy"], "entity")
+
     def test_search_and_assemble(self):
         hits = self._post("/v1/search", {"query": "预算", "limit": 3})["hits"]
         self.assertEqual(len(hits), 3)
