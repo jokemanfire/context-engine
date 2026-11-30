@@ -1,7 +1,18 @@
 # Context Engine · 上下文引擎
 
-> 记忆、技能、会话记录、项目文档——都是文本，都是喂给模型的上下文。
-> 既然底质相同，就不该维护三套检索、三套拼接、三套预算。
+## 没有记忆，没有技能，只有上下文。
+
+> 记忆会过期，技能会过时，模型每次只吃一样东西：上下文。
+> 不是删掉 MEMORY.md 和 SKILL.md，而是不再为它们各造一套检索、拼接和预算。
+
+把记忆、技能、会话、文档砍成同一种 `ContextChunk`，交给一个装配器：
+**一个排序、一次去重、一条硬预算、一条蒸馏线。**
+
+```bash
+ctxe pack "上次部署失败怎么排查" --budget 1500     # 一个包，带出处
+ctxe mcp                                           # 同一个引擎，MCP 直接调
+ctxe distill --out data/ctx-sft.jsonl              # 同一个包，变成训练数据
+```
 
 Context Engine 把这些东西统一成**一种中间表示**（`ContextChunk`），由一个装配器负责排序、去重和 token 预算，再用不同接口暴露给不同使用者：
 
@@ -100,7 +111,7 @@ messages = bundle.to_messages() # 直接喂给模型
 ```bash
 ctxe search "预算" -k 5 --kind skill
 ctxe pack "预算" --budget 800 --json
-ctxe compress --query "预算" --max-tokens 300 --metrics
+ctxe compress --query "预算" --max-tokens 800 --metrics
 ```
 
 ### HTTP
@@ -143,7 +154,7 @@ ctxe train --dataset data/ctx-sft.jsonl --model Qwen/Qwen2.5-0.5B-Instruct \
   --out checkpoints/ctx-distiller --cpu
 
 # 3. 推理侧用同一个契约替换 teacher
-ctxe compress --query "预算" --max-tokens 300 --model checkpoints/ctx-distiller
+ctxe compress --query "预算" --max-tokens 800 --model checkpoints/ctx-distiller
 ```
 
 数据格式就是标准 chat SFT：
@@ -165,12 +176,40 @@ class StudentContextModel(Protocol):
 
 `HeuristicStudent` 是无依赖基线（也是默认 teacher），`TransformersStudent` 加载蒸馏后的 checkpoint。**仓库没有声称已经训练出可用的生产小模型**——训练脚本、数据管线、评测口径是完整的，权重需要你自己跑。
 
+## 技能不会被蒸馏吃掉
+
+技能是严格过程，不能"大概压缩一下"。引擎给每块内容标 `fidelity`：
+
+| fidelity | 含义 | 典型来源 | 装配 | 蒸馏 |
+|---|---|---|---|---|
+| `exact` | 逐字保留 | 技能正文、规则、事实、代码块 | 整组进或整组丢，绝不截断 | 逐字保留，装不下就报错 |
+| `structured` | 保留键和结构 | 记忆、技能索引卡 | 可截断 | 可压缩 |
+| `compressible` | 可改写 | 会话、背景文档 | 可截断 | 可压缩 |
+
+具体保证：
+
+1. **技能原子化**：同一个 `group_id` 的所有分节一起进退，不会出现"只加载了技能的前半段"。
+2. **索引卡兜底**：每个技能额外生成一张 ~40 token 的卡（名称、何时用、路径），技能正文放不下时卡片仍在，告诉模型"有这个技能，按需打开"。
+3. **压缩即报错**：protected 内容超过预算时 `ProtectionError`，不静默丢；`--allow-overflow` 才返回原文。
+4. **训练数据不碰技能**：`ctxe distill` 默认剔除 `exact` 正文，只蒸馏可压缩部分，并逐条校验 protected 块零丢失（`--require-integrity`）。
+5. **代码块保护**：``` 围栏内容整块保留，不做句子切分。
+
+```bash
+# 技能正文放不下：装配给出 violation，压缩直接失败，而不是给模型半份技能
+$ ctxe pack "预算" --budget 80 --json | jq .violations
+["protected group skill:context-engineering needs 236 tokens, 15 left"]
+
+$ ctxe pack "预算" --budget 80 --strict
+error: protected group skill:context-engineering needs 236 tokens, 15 left (budget=80)
+```
+
 ## 设计不变量
 
 1. **可溯源**：每个块都能回答「从哪个文件、哪一节来」。
-2. **预算硬约束**：装配结果 `used_tokens <= budget_tokens`；装不下的块记录 `reason=budget`，不静默丢弃。
-3. **接口零业务逻辑**：CLI / HTTP / MCP 只做参数转换，行为差异必须回到引擎配置里。
-4. **差异即策略**：新增一种上下文，先想清楚它的 `kind / scope / priority / 生命周期`，而不是新建一套系统。
+2. **严格内容不降级**：`exact` 块只允许整块保留或整块放弃，任何"差不多"的压缩都是错误。
+3. **预算硬约束**：装配结果 `used_tokens <= budget_tokens`；装不下的块记录 `reason=budget`，不静默丢弃。
+4. **接口零业务逻辑**：CLI / HTTP / MCP 只做参数转换，行为差异必须回到引擎配置里。
+5. **差异即策略**：新增一种上下文，先想清楚它的 `kind / scope / priority / 生命周期`，而不是新建一套系统。
 
 ## 目录
 
@@ -181,11 +220,12 @@ src/context_engine/
   rank.py          # BM25-lite + kind/recency/priority
   dedup.py         # 近重复抑制
   tokenizer.py     # 混合中英 token 估算（可替换）
+  errors.py        # ProtectionError：严格内容不可降级
   sources/         # memory / skills / session / files
-  distill/         # dataset / compress / train / evaluate
+  distill/         # dataset / compress / train / evaluate / integrity
   interfaces/      # cli / http / mcp
 examples/          # demo 语料 + 配置
-tests/             # 27 个单元与端到端测试
+tests/             # 32 个单元与端到端测试
 docs/              # 架构、蒸馏、社区提案
 ```
 
@@ -197,7 +237,8 @@ make test
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
-覆盖：IR 往返、分块、四类 source、排序、去重、预算、截断、持久化、HTTP、MCP 全链路、蒸馏数据与压缩指标。
+覆盖：IR 往返、分块、四类 source、排序、去重、预算、截断、持久化、HTTP、MCP 全链路、蒸馏数据、压缩指标；
+以及技能原子性、`ProtectionError`、`allow-overflow`、代码块保留与 `verify_preservation` 零丢失校验。共 32 个测试。
 
 ## 现状与边界
 

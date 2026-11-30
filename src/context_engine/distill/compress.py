@@ -4,6 +4,14 @@ A "context small model" is any object implementing ``compress(text, max_tokens)`
 ``HeuristicStudent`` is the dependency-free baseline and the teacher fallback;
 ``TransformersStudent`` loads a distilled checkpoint (LoRA merged or full) and
 is the target runtime for ``ctxe train``.
+
+Fidelity contract:
+
+- ``!exact`` sections (skills, rules, facts) and fenced code blocks are kept
+  byte-for-byte, never sentence-split or paraphrased.
+- Skills are atomic: a header plus all of its lines either survives together or
+  the compressor raises ``ProtectionError`` (or returns the original text when
+  ``allow_overflow=True``). There is no "compress the skill a bit" mode.
 """
 
 from __future__ import annotations
@@ -11,18 +19,34 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
+from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
+from ..errors import ProtectionError
 from ..tokenizer import count_tokens
 
-# Sentence boundary: CJK/full-width punctuation, or a period followed by
-# whitespace/end (so "0.5B" and "a.b" stay intact).
+# CJK/full-width punctuation, or a period followed by whitespace/end, so
+# "0.5B" and "a.b" stay intact.
 _SENTENCE = re.compile(r""".+?(?:[。！？!?]+|\.(?=[\s"')\]]|$)|$)""", re.S)
-_STRUCT = re.compile(r"^(\[context-pack\]|--- \[)")
+_HEADER = re.compile(r"^--- \[([a-z]+)\] (.*?) @ (.*?)( !exact)?$")
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*%?")
 _IDENT = re.compile(r"`[^`]+`|[A-Za-z][A-Za-z0-9_.+-]{2,}")
 _WORD = re.compile(r"[A-Za-z0-9_]{2,}")
 _CJK_CHAR = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+_FENCE = "```"
+
+
+def _cost(text: str) -> int:
+    return count_tokens(text) + 1
+
+
+@dataclass
+class Seg:
+    text: str
+    order: int
+    group: int
+    header: bool = False
+    protected: bool = False
 
 
 @runtime_checkable
@@ -33,148 +57,186 @@ class StudentContextModel(Protocol):
         ...
 
 
-def _segments(text: str) -> list[tuple[bool, str, int, int]]:
-    """(is_structural, text, order, group) -- group is the owning chunk header."""
-    out: list[tuple[bool, str, int, int]] = []
+def _segments(text: str) -> list[Seg]:
+    segs: list[Seg] = []
     order = 0
     group = -1
-    for line in text.splitlines():
+    exact = False
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
         if not line.strip():
+            if exact:
+                segs.append(Seg(line, order, group, protected=True))
+                order += 1
+            i += 1
             continue
-        if _STRUCT.match(line):
-            group = order
-            out.append((True, line.rstrip(), order, group))
+        if line.startswith("[context-pack]"):
+            segs.append(Seg(line.rstrip(), order, -1, header=True, protected=True))
             order += 1
+            i += 1
+            continue
+        match = _HEADER.match(line.rstrip())
+        if match:
+            group = order
+            exact = bool(match.group(4))
+            segs.append(Seg(line.rstrip(), order, group, header=True))
+            order += 1
+            i += 1
+            continue
+        if line.strip().startswith(_FENCE) and not exact:
+            block = [line]
+            i += 1
+            while i < len(lines):
+                block.append(lines[i])
+                if lines[i].strip().startswith(_FENCE):
+                    i += 1
+                    break
+                i += 1
+            segs.append(Seg("\n".join(block), order, group, protected=True))
+            order += 1
+            continue
+        if exact:
+            segs.append(Seg(line, order, group, protected=True))
+            order += 1
+            i += 1
             continue
         for match in _SENTENCE.finditer(line):
             piece = match.group(0).strip()
             if piece:
-                out.append((False, piece, order, group))
+                segs.append(Seg(piece, order, group))
                 order += 1
-    return out
+        i += 1
+    return segs
 
 
 class HeuristicStudent:
-    """Extractive baseline: keep rare, numeric and identifier-bearing sentences.
+    """Extractive baseline with a hard protection contract.
 
-    Header cost is budgeted separately (at most ~55% of the target) so a pack
+    Header cost is budgeted separately (at most ~70% of the target) so a pack
     with many chunks cannot starve the actual content.
     """
 
     name = "heuristic-extractive"
 
-    def _score(self, body: list[tuple[bool, str, int, int]]) -> list[tuple[float, int]]:
-        docs = [_WORD.findall(s[1].lower()) + _CJK_CHAR.findall(s[1]) for s in body]
+    def __init__(self, allow_overflow: bool = False):
+        self.allow_overflow = allow_overflow
+
+    def _score(self, body: list[Seg]) -> list[tuple[float, int]]:
+        docs = [_WORD.findall(s.text.lower()) + _CJK_CHAR.findall(s.text) for s in body]
         df: Counter[str] = Counter()
         for doc in docs:
             df.update(set(doc))
         n = len(body) or 1
         scored: list[tuple[float, int]] = []
-        for idx, (_, sentence, _, _) in enumerate(body):
+        for idx, seg in enumerate(body):
             words = docs[idx]
             idf = sum(math.log(1 + n / (1 + df[w])) for w in set(words)) / math.sqrt(len(words)) if words else 0.0
             bonus = 0.0
-            if _NUMBER.search(sentence):
+            if _NUMBER.search(seg.text):
                 bonus += 1.2
-            if _IDENT.search(sentence):
+            if _IDENT.search(seg.text):
                 bonus += 0.8
-            if re.search(r"[A-Z]{2,}", sentence):
+            if re.search(r"[A-Z]{2,}", seg.text):
                 bonus += 0.4
-            if sentence.startswith(("-", "*", "|")):
+            if seg.text.startswith(("-", "*", "|")):
                 bonus += 0.3
             scored.append((idf + bonus, idx))
         scored.sort(reverse=True)
         return scored
 
     def compress(self, text: str, max_tokens: int) -> str:
-        segments = _segments(text)
-        if not segments:
+        segs = _segments(text)
+        if not segs:
             return ""
-        structural = [s for s in segments if s[0]]
-        body = [s for s in segments if not s[0]]
-        costs = {s[3]: count_tokens(s[1]) + 1 for s in structural}
-        pack = next((s for s in structural if s[1].startswith("[context-pack]")), None)
-        base = costs.get(pack[3], 0) if pack else 0
+        header_of = {s.group: s for s in segs if s.header and s.group >= 0}
+        protected = [s for s in segs if s.protected]
+        protected_groups = {s.group for s in protected if s.group >= 0}
+        protected_cost = sum(_cost(s.text) for s in protected) + sum(
+            _cost(header_of[g].text) for g in protected_groups if g in header_of
+        )
 
-        if sum(costs.values()) > max_tokens:
-            # Provenance alone exceeds the budget: keep headers that fit and be
-            # explicit about what was dropped.
-            kept: list[str] = []
-            used = 0
-            omitted = 0
-            ordered = ([pack] if pack else []) + [s for s in structural if s is not pack]
-            for item in ordered:
-                cost = count_tokens(item[1]) + 1
-                if used + cost <= max_tokens:
-                    kept.append(item[1])
-                    used += cost
-                else:
-                    omitted += 1
-            if omitted:
-                kept.append(f"[+{omitted} chunks omitted: budget]")
-            return "\n".join(kept)
+        if protected_cost > max_tokens:
+            if self.allow_overflow:
+                return text.strip()
+            raise ProtectionError(
+                f"protected context (skills/rules/code) needs {protected_cost} tokens, "
+                f"budget is {max_tokens}; raise the budget or pass allow_overflow"
+            )
 
-        if not body:
-            return "\n".join(s[1] for s in structural)
+        candidates = [s for s in segs if not s.header and not s.protected and s.group not in protected_groups]
+        if not candidates:
+            return "\n".join(s.text for s in segs)
 
-        scored = self._score(body)
+        scored = self._score(candidates)
         best_by_group: dict[int, float] = {}
         for score, idx in scored:
-            group = body[idx][3]
+            group = candidates[idx].group
             best_by_group[group] = max(best_by_group.get(group, -1.0), score)
 
-        header_budget = max(base, int(max_tokens * 0.55))
+        header_budget = max(0, int(max_tokens * 0.70) - protected_cost)
         allowed: set[int] = set()
-        used_headers = base
+        extra_headers = 0
         for group, _ in sorted(best_by_group.items(), key=lambda kv: kv[1], reverse=True):
-            cost = costs.get(group, 0)
-            if used_headers + cost > header_budget and allowed:
+            header = header_of.get(group)
+            if header is None:
+                allowed.add(group)
                 continue
-            allowed.add(group)
-            used_headers += cost
+            cost = _cost(header.text)
+            if extra_headers + cost <= header_budget:
+                allowed.add(group)
+                extra_headers += cost
 
-        remaining = max(0, max_tokens - used_headers)
-        chosen: set[int] = set()  # global segment order values
+        remaining = max(0, max_tokens - protected_cost - extra_headers)
+        chosen: set[int] = set()
         used_body = 0
         for _, idx in scored:
-            if body[idx][3] not in allowed:
+            seg = candidates[idx]
+            if seg.group not in allowed:
                 continue
-            cost = count_tokens(body[idx][1]) + 1
+            cost = _cost(seg.text)
             if used_body + cost > remaining:
                 continue
-            chosen.add(body[idx][2])
+            chosen.add(seg.order)
             used_body += cost
             if used_body >= remaining * 0.98:
                 break
 
-        groups_with_body = {body[idx][3] for idx in range(len(body)) if body[idx][2] in chosen}
+        selected_groups = {s.group for s in candidates if s.order in chosen}
         # Every allowed header should earn its keep: give it one sentence if room.
-        for group in sorted(allowed - groups_with_body):
+        for group in sorted(allowed - selected_groups):
             for _, idx in scored:
-                if body[idx][3] != group or body[idx][2] in chosen:
+                seg = candidates[idx]
+                if seg.group != group or seg.order in chosen:
                     continue
-                cost = count_tokens(body[idx][1]) + 1
+                cost = _cost(seg.text)
                 if used_body + cost <= remaining:
-                    chosen.add(body[idx][2])
+                    chosen.add(seg.order)
                     used_body += cost
-                    groups_with_body.add(group)
+                    selected_groups.add(group)
                 break
-        groups_with_body = {body[idx][3] for idx in range(len(body)) if body[idx][2] in chosen}
 
         lines: list[str] = []
-        for struct, piece, order, group in segments:
-            if struct:
-                if group in groups_with_body or (pack is not None and group == pack[3]):
-                    lines.append(piece)
-            elif order in chosen and group in groups_with_body:
-                lines.append(piece)
+        for seg in segs:
+            if seg.header:
+                if seg.text.startswith("[context-pack]") or seg.group in protected_groups or seg.group in selected_groups:
+                    lines.append(seg.text)
+            elif seg.protected:
+                lines.append(seg.text)
+            elif seg.order in chosen:
+                lines.append(seg.text)
         return "\n".join(lines)
 
 
 class TransformersStudent:
-    """Runtime wrapper for a small model distilled by ``ctxe train``."""
+    """Runtime wrapper for a small model distilled by ``ctxe train``.
 
-    def __init__(self, model_path: str, max_input_tokens: int = 4096):
+    The prompt restates the fidelity contract; the guard in ``compress`` is
+    still the authority, because prompts are not guarantees.
+    """
+
+    def __init__(self, model_path: str, max_input_tokens: int = 4096, allow_overflow: bool = False):
         try:
             import torch
             from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -182,6 +244,7 @@ class TransformersStudent:
             raise RuntimeError("TransformersStudent requires `pip install -e .[train]`") from exc
         self._torch = torch
         self.name = model_path
+        self.allow_overflow = allow_overflow
         self.tokenizer = AutoTokenizer.from_pretrained(model_path)
         self.model = AutoModelForCausalLM.from_pretrained(model_path)
         self.model.eval()
@@ -190,17 +253,31 @@ class TransformersStudent:
     def compress(self, text: str, max_tokens: int) -> str:  # pragma: no cover - needs weights
         prompt = (
             "You are a context distiller. Compress the CONTEXT PACK below to at most "
-            f"{max_tokens} tokens. Keep provenance headers, decisions, numbers, file "
-            "paths and constraints. Drop redundancy. Output only the compressed pack.\n\n" + text
+            f"{max_tokens} tokens. Sections marked `!exact` and fenced code blocks must "
+            "be copied byte-for-byte and never paraphrased, reordered or truncated. "
+            "Drop whole `!exact` sections only if they cannot fit, and never emit a "
+            "partial one. Output only the compressed pack.\n\n" + text
         )
         ids = self.tokenizer(prompt, return_tensors="pt", truncation=True, max_length=self.max_input_tokens)
         with self._torch.no_grad():
             out = self.model.generate(**ids, max_new_tokens=max_tokens, do_sample=False)
         generated = out[0][ids["input_ids"].shape[1] :]
-        return self.tokenizer.decode(generated, skip_special_tokens=True).strip()
+        result = self.tokenizer.decode(generated, skip_special_tokens=True).strip()
+
+        from .integrity import verify_preservation
+
+        report = verify_preservation(text, result)
+        if not report["ok"]:
+            if self.allow_overflow:
+                return text.strip()
+            raise ProtectionError(
+                "distilled model dropped protected content: "
+                f"{report['missing_blocks']} block(s), {report['missing_fences']} code fence(s)"
+            )
+        return result
 
 
-def load_student(spec: str = "heuristic") -> StudentContextModel:
+def load_student(spec: str = "heuristic", allow_overflow: bool = False) -> StudentContextModel:
     if spec in ("heuristic", "extractive", "baseline"):
-        return HeuristicStudent()
-    return TransformersStudent(spec)
+        return HeuristicStudent(allow_overflow=allow_overflow)
+    return TransformersStudent(spec, allow_overflow=allow_overflow)

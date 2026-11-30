@@ -12,6 +12,17 @@ ContextChunk(
 )
 ```
 
+Each chunk also carries a **fidelity** and an optional **group id**:
+
+| fidelity | Derived from | Assembly rule | Compression rule |
+|---|---|---|---|
+| `exact` | instruction, skill, fact | group atomic; never truncated | copied verbatim; overflow raises |
+| `structured` | memory, skill index card | may be trimmed | keys/headers kept, prose shrinks |
+| `compressible` | doc, session | may be trimmed | free rewrite |
+
+`group_id` makes a skill atomic: all sections share `skill:<name>`, so the
+assembler includes or drops the whole procedure, never half of it.
+
 `id` is content-addressed over kind + source + path + locator + title + content.
 Two sources that produce byte-identical chunks collapse at index time; near-duplicates
 collapse at assembly time (`dedup.py`, 5-char shingles + Jaccard).
@@ -49,7 +60,12 @@ which is useful for "give me the standing context" requests.
 
 ## 4. Assembly invariants
 
-1. Sort by score, then suppress near-duplicates (`dup_threshold`, default 0.85).
+0. Chunks sharing a `group_id` form a unit, ranked by the best member. If any
+   member is `exact`, the unit is all-or-nothing and can never be truncated;
+   dropping it adds `reason=budget_protected` and a `bundle.violations` entry.
+   `on_protected_overflow="raise"` turns that into `ProtectionError`.
+
+1. Sort units by score, then suppress near-duplicates (`dup_threshold`, default 0.85).
 2. Greedy pack: `chunk.tokens + 12` header overhead must fit the remaining budget.
 3. Rejected chunks are returned in `bundle.dropped` with `reason` in
    `{duplicate, budget}` — never silently dropped.

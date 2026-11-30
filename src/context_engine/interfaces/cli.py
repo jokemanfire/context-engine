@@ -11,6 +11,8 @@ from ..config import Config, default_config, load_config, openclaw_preset
 from ..distill.compress import load_student
 from ..distill.dataset import auto_queries, build_records, write_jsonl
 from ..distill.evaluate import evaluate_compression
+from ..distill.integrity import verify_preservation
+from ..errors import ProtectionError
 from ..distill.train import train as train_model
 from ..engine import ContextEngine
 from ..ir import Kind
@@ -108,7 +110,13 @@ def cmd_search(args: argparse.Namespace) -> int:
 
 def cmd_pack(args: argparse.Namespace) -> int:
     engine = _engine(args)
-    bundle = engine.assemble(args.query, budget_tokens=args.budget, kinds=args.kind, scope=args.scope)
+    bundle = engine.assemble(
+        args.query,
+        budget_tokens=args.budget,
+        kinds=args.kind,
+        scope=args.scope,
+        on_protected_overflow="raise" if args.strict else "warn",
+    )
     if args.json:
         _print(bundle.to_dict())
     elif args.messages:
@@ -129,8 +137,12 @@ def cmd_compress(args: argparse.Namespace) -> int:
             print("pass --query or --file", file=sys.stderr)
             return 2
         text = engine.assemble(args.query, budget_tokens=args.budget).render()
-    student = load_student(args.model)
-    compressed = student.compress(text, args.max_tokens)
+    student = load_student(args.model, allow_overflow=args.allow_overflow)
+    try:
+        compressed = student.compress(text, args.max_tokens)
+    except ProtectionError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     if args.out:
         Path(args.out).expanduser().write_text(compressed, encoding="utf-8")
     sys.stdout.write(compressed.rstrip() + "\n")
@@ -155,6 +167,8 @@ def cmd_distill(args: argparse.Namespace) -> int:
         target_tokens=args.target_tokens,
         budget_tokens=args.budget,
         limit=args.limit,
+        require_integrity=args.require_integrity,
+        include_exact=args.include_exact,
     )
     n = write_jsonl(records, args.out)
     summary = {
@@ -175,8 +189,15 @@ def cmd_eval(args: argparse.Namespace) -> int:
     if args.compressed:
         compressed = Path(args.compressed).expanduser().read_text(encoding="utf-8")
     else:
-        compressed = load_student(args.model).compress(original, args.max_tokens)
-    _print(evaluate_compression(original, compressed))
+        student = load_student(args.model, allow_overflow=args.allow_overflow)
+        try:
+            compressed = student.compress(original, args.max_tokens)
+        except ProtectionError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+    report = evaluate_compression(original, compressed)
+    report["integrity"] = verify_preservation(original, compressed)
+    _print(report)
     return 0
 
 
@@ -217,12 +238,15 @@ def cmd_mcp(args: argparse.Namespace) -> int:
 def cmd_selftest(args: argparse.Namespace) -> int:
     engine = _engine(args)
     bundle = engine.assemble(args.query, budget_tokens=args.budget)
-    compressed = load_student("heuristic").compress(bundle.render(), args.max_tokens)
+    source = bundle.render()
+    compressed = load_student("heuristic", allow_overflow=True).compress(source, args.max_tokens)
     report = {
         "chunks": len(engine.chunks),
         "bundle_chunks": len(bundle.chunks),
         "bundle_tokens": bundle.used_tokens,
-        "compression": evaluate_compression(bundle.render(), compressed),
+        "violations": bundle.violations,
+        "compression": evaluate_compression(source, compressed),
+        "integrity": verify_preservation(source, compressed),
     }
     _print(report)
     return 0
@@ -269,6 +293,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.add_argument("--messages", action="store_true", help="emit OpenAI-style messages")
     p.add_argument("--out")
+    p.add_argument("--strict", action="store_true", help="fail if protected content cannot fit")
     p.set_defaults(func=cmd_pack)
 
     p = sub.add_parser("compress", parents=[_common()], help="compress a pack with a student model")
@@ -278,6 +303,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-tokens", type=int, default=400)
     p.add_argument("--model", default="heuristic")
     p.add_argument("--metrics", action="store_true")
+    p.add_argument("--allow-overflow", action="store_true", help="return the original pack instead of failing")
     p.add_argument("--out")
     p.set_defaults(func=cmd_compress)
 
@@ -289,6 +315,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--budget", type=int)
     p.add_argument("--limit", type=int, default=32)
     p.add_argument("--teacher", default="heuristic")
+    p.add_argument("--require-integrity", action="store_true", help="refuse samples that lost protected content")
+    p.add_argument("--include-exact", action="store_true", help="include skills/rules in compression targets (not recommended)")
     p.set_defaults(func=cmd_distill)
 
     p = sub.add_parser("eval", parents=[_common()], help="compression ratio + fact recall")
@@ -296,6 +324,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--compressed")
     p.add_argument("--model", default="heuristic")
     p.add_argument("--max-tokens", type=int, default=400)
+    p.add_argument("--allow-overflow", action="store_true")
     p.set_defaults(func=cmd_eval)
 
     p = sub.add_parser("train", parents=[_common()], help="LoRA SFT for the context small model")
@@ -323,7 +352,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("selftest", parents=[_common()], help="assemble + compress a demo query")
     p.add_argument("query", nargs="?", default="context engine design")
     p.add_argument("--budget", type=int, default=1200)
-    p.add_argument("--max-tokens", type=int, default=300)
+    p.add_argument("--max-tokens", type=int, default=800)
     p.set_defaults(func=cmd_selftest)
 
     return parser

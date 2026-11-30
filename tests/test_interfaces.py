@@ -4,6 +4,7 @@ import subprocess
 import sys
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -55,9 +56,14 @@ class HttpTest(unittest.TestCase):
         self.assertLessEqual(packed["used_tokens"], 300)
 
     def test_compress_endpoint(self):
-        out = self._post("/v1/compress", {"query": "预算", "max_tokens": 200})
+        out = self._post("/v1/compress", {"query": "预算", "max_tokens": 800})
         self.assertIn("metrics", out)
         self.assertLess(out["metrics"]["compression_ratio"], 1.0)
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._post("/v1/compress", {"query": "预算", "max_tokens": 100})
+        self.assertEqual(ctx.exception.code, 409)
+        detail = json.loads(ctx.exception.read())
+        self.assertEqual(detail["type"], "ProtectionError")
 
 
 class McpTest(unittest.TestCase):

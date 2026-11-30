@@ -1,7 +1,10 @@
 # Context Engine
 
-> Memory, skills, session transcripts and docs are all text, and all of them end up in a prompt.
-> Same substrate, so why run four retrieval pipelines?
+## No memory. No skills. Just context.
+
+> Memory expires, skills go stale, and the model only ever eats one thing: context.
+> This does not delete `MEMORY.md` or `SKILL.md`; it stops building a separate
+> retrieval, packing and budgeting pipeline for each of them.
 
 Context Engine turns them into one `ContextChunk` representation and one assembler
 (rank → dedupe → token budget), exposed through four thin interfaces:
@@ -33,7 +36,9 @@ ctxe train --dataset data/ctx-sft.jsonl --dry-run
 
 ## Status
 
-27 tests, no runtime dependencies, no trained weights included.
+32 tests, no runtime dependencies, no trained weights included.
+Strict content (skills, rules, facts, code fences) is `fidelity=exact`: assembled
+atomically and compressed byte-for-byte or not at all.
 Ranking is lexical (BM25-lite); embeddings are a planned, isolated channel.
 See `docs/ARCHITECTURE.md` and `docs/DISTILLATION.md`.
 

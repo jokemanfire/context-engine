@@ -42,10 +42,14 @@ class SkillsSourceTest(unittest.TestCase):
             )
             chunks = list(SkillsSource(SourceSpec(type="skills", path=str(root))).scan())
             self.assertTrue(chunks)
-            self.assertEqual(chunks[0].metadata["skill"], "demo-skill")
-            self.assertIn("skill", chunks[0].tags)
-            self.assertIn("demo-skill", chunks[0].title)
-            self.assertIn("does demo things", chunks[0].content)
+            card = next(c for c in chunks if c.metadata.get("role") == "index")
+            self.assertEqual(card.metadata["skill"], "demo-skill")
+            self.assertIn("does demo things", card.content)
+            self.assertIn("skill", card.tags)
+            body = [c for c in chunks if c.metadata.get("role") == "body"]
+            self.assertTrue(body)
+            self.assertTrue(all(c.fidelity.value == "exact" for c in body))
+            self.assertTrue(all(c.group_id == "skill:demo-skill" for c in body))
 
 
 class SessionSourceTest(unittest.TestCase):

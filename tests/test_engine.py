@@ -30,7 +30,7 @@ class DemoEngineTest(unittest.TestCase):
         self.assertTrue(all(h.chunk.kind is Kind.SKILL for h in only_skill))
 
     def test_assemble_respects_budget(self):
-        for budget in (40, 120, 400, 1200):
+        for budget in (80, 150, 400, 1200):
             bundle = self.engine.assemble("上下文引擎 预算 去重", budget_tokens=budget)
             self.assertTrue(bundle.chunks, budget)
             self.assertLessEqual(bundle.used_tokens, budget, budget)
@@ -46,6 +46,21 @@ class DemoEngineTest(unittest.TestCase):
         reasons = [d["reason"] for d in bundle.dropped]
         self.assertIn("duplicate", reasons)
         self.assertEqual(sum(1 for p in bundle.chunks if "same body" in p.chunk.content), 1)
+
+    def test_exact_skill_is_atomic_and_flagged(self):
+        bundle = self.engine.assemble("上下文引擎 预算 去重", budget_tokens=80)
+        self.assertLessEqual(bundle.used_tokens, 80)
+        # The index card is cheap and survives; the exact body must not be cut.
+        exact = [p for p in bundle.chunks if p.chunk.fidelity.value == "exact"]
+        self.assertEqual(exact, [])
+        self.assertTrue(bundle.violations)
+        self.assertTrue(any(p.chunk.metadata.get("role") == "index" for p in bundle.chunks))
+
+    def test_strict_mode_raises_instead_of_dropping(self):
+        from context_engine.errors import ProtectionError
+
+        with self.assertRaises(ProtectionError):
+            self.engine.assemble("上下文引擎 预算 去重", budget_tokens=80, on_protected_overflow="raise")
 
     def test_persistence_roundtrip(self):
         import tempfile

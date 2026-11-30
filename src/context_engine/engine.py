@@ -9,7 +9,8 @@ from typing import Iterable, Sequence
 
 from .config import Config, EngineConfig, SourceSpec
 from .dedup import dedupe
-from .ir import ContextBundle, ContextChunk, Kind, PackedChunk
+from .errors import ProtectionError
+from .ir import ContextBundle, ContextChunk, Fidelity, Kind, PackedChunk
 from .rank import Ranker
 from .sources import build_source
 from .tokenizer import count_tokens, truncate_to_tokens
@@ -101,42 +102,83 @@ class ContextEngine:
         kinds: Sequence[str] | str | None = None,
         scope: str | None = None,
         min_score: float = 0.0,
+        on_protected_overflow: str = "warn",
     ) -> ContextBundle:
+        """Assemble a pack; chunks sharing ``group_id`` are atomic.
+
+        A group containing ``fidelity=exact`` content (skills, rules, facts) is
+        never truncated: either all of it fits, or it is dropped whole and the
+        bundle carries a violation. ``on_protected_overflow="raise"`` turns that
+        violation into a ``ProtectionError`` so a caller cannot accidentally send
+        a half skill to a model.
+        """
         budget = int(budget_tokens or self.config.budget_tokens)
         ranked = self.search(query, limit=len(self.chunks) or 1, kinds=kinds, scope=scope, min_score=min_score)
         unique, dropped = dedupe(ranked, self.config.dup_threshold)
         bundle = ContextBundle(query=query, budget_tokens=budget, dropped=list(dropped))
-        used = 0
+
+        units: dict[str, list[PackedChunk]] = {}
         for item in unique:
-            cost = item.chunk.token_estimate + 12  # provenance header overhead
-            if used + cost > budget:
-                dropped.append({"id": item.chunk.id, "title": item.chunk.title, "reason": "budget"})
+            key = item.chunk.group_id or item.chunk.id
+            units.setdefault(key, []).append(item)
+        ordered = sorted(units.items(), key=lambda kv: max(p.score for p in kv[1]), reverse=True)
+
+        used = 0
+        for key, items in ordered:
+            protected = any(i.chunk.fidelity is Fidelity.EXACT for i in items)
+            cost = sum(i.chunk.token_estimate + 12 for i in items)
+            if used + cost <= budget:
+                bundle.chunks.extend(items)
+                used += cost
                 continue
-            bundle.chunks.append(item)
-            used += cost
-        if not bundle.chunks and unique and budget > 0:
-            top = unique[0]
-            room = max(16, budget - 12)
-            text = truncate_to_tokens(top.chunk.content, room)
-            top = PackedChunk(
-                chunk=ContextChunk(
-                    kind=top.chunk.kind,
-                    title=top.chunk.title,
-                    content=text,
-                    scope=top.chunk.scope,
-                    priority=top.chunk.priority,
-                    tags=list(top.chunk.tags),
-                    provenance=top.chunk.provenance,
-                    created_at=top.chunk.created_at,
-                    updated_at=top.chunk.updated_at,
-                    metadata=dict(top.chunk.metadata),
-                ),
-                score=top.score,
-            )
-            bundle.chunks.append(top)
-            used = top.chunk.token_estimate + 12
-            bundle.truncated = True
+            if protected:
+                for i in items:
+                    dropped.append(
+                        {"id": i.chunk.id, "title": i.chunk.title, "reason": "budget_protected", "group": key}
+                    )
+                bundle.violations.append(
+                    f"protected group {key} needs {cost} tokens, {budget - used} left"
+                )
+                continue
+            for i in items:
+                chunk_cost = i.chunk.token_estimate + 12
+                if used + chunk_cost <= budget:
+                    bundle.chunks.append(i)
+                    used += chunk_cost
+                else:
+                    dropped.append({"id": i.chunk.id, "title": i.chunk.title, "reason": "budget"})
+
+        if not bundle.chunks and ordered and budget > 0:
+            top = ordered[0][1][0]
+            # Only compressible content may be truncated; a protected chunk must
+            # never be cut just to fill an empty pack.
+            if top.chunk.fidelity is not Fidelity.EXACT:
+                room = max(16, budget - 12)
+                text = truncate_to_tokens(top.chunk.content, room)
+                top = PackedChunk(
+                    chunk=ContextChunk(
+                        kind=top.chunk.kind,
+                        title=top.chunk.title,
+                        content=text,
+                        scope=top.chunk.scope,
+                        priority=top.chunk.priority,
+                        tags=list(top.chunk.tags),
+                        fidelity=top.chunk.fidelity,
+                        group_id=top.chunk.group_id,
+                        provenance=top.chunk.provenance,
+                        created_at=top.chunk.created_at,
+                        updated_at=top.chunk.updated_at,
+                        metadata=dict(top.chunk.metadata),
+                    ),
+                    score=top.score,
+                )
+                bundle.chunks.append(top)
+                used = top.chunk.token_estimate + 12
+                bundle.truncated = True
+
         bundle.used_tokens = min(budget, used)
+        if bundle.violations and on_protected_overflow == "raise":
+            raise ProtectionError("; ".join(bundle.violations) + f" (budget={budget})")
         return bundle
 
     # -- persistence ------------------------------------------------------

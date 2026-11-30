@@ -10,6 +10,12 @@ input : [context-pack] + K chunks (kind, title, source, body)
 target: <= N tokens, same provenance discipline
 ```
 
+Protected content is out of scope on purpose. A skill is a procedure; a
+paraphrased procedure is a bug. ``ctxe distill`` therefore drops `fidelity=exact`
+bodies from the target pack and keeps only their index cards, then verifies every
+protected block survives byte-for-byte (`verify_preservation`). `--include-exact`
+exists for experiments, not for production data.
+
 This is a **compression** task, not a chat task. It is deliberately narrow: a
 small model that only rewrites context packs is cheap to run, easy to evaluate,
 and cannot hallucinate a new policy the way a general assistant can.
@@ -104,6 +110,7 @@ Suggested acceptance gate for a trained student:
 | compression ratio | <= 0.35 at target 320 |
 | fact recall | >= 0.60 |
 | provenance header retention | 100% |
+| protected block retention (`verify_preservation`) | 100% |
 | over-budget rate | 0% |
 
 The heuristic baseline in this repo reaches roughly 0.17–0.33 ratio and 0.20–0.43

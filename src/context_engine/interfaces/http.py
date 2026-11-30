@@ -15,6 +15,7 @@ from ..engine import ContextEngine
 from ..distill.compress import load_student
 from ..distill.dataset import auto_queries, build_records
 from ..distill.evaluate import evaluate_compression
+from ..errors import ProtectionError
 
 MAX_BODY = 2_000_000
 
@@ -121,6 +122,8 @@ def make_handler(api: ContextAPI):
             body = self._body()
             try:
                 status, payload = api.dispatch("POST", parsed.path, {}, body)
+            except ProtectionError as exc:
+                status, payload = 409, {"error": str(exc), "type": "ProtectionError"}
             except Exception as exc:
                 status, payload = 500, {"error": str(exc)}
             self._send(status, payload)
