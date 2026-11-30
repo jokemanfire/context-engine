@@ -53,6 +53,12 @@ def _message(entry: dict[str, Any]) -> tuple[str, str, float | None]:
 class SessionSource(Source):
     type = "session"
 
+    def __init__(self, spec):
+        super().__init__(spec)
+        self.granularity = str(spec.options.get("granularity", "window"))
+        self.supports_append = self.granularity == "line"
+        self._line_counts: dict[str, int] = {}
+
     def candidate_files(self) -> list[Path]:
         files: list[Path] = []
         for root in self.paths():
@@ -69,7 +75,68 @@ class SessionSource(Source):
         for path in self.candidate_files():
             if wanted is not None and path not in wanted:
                 continue
-            yield from self._scan_file(path, window, max_chars)
+            if self.granularity == "line":
+                yield from self._scan_lines(path, offset=0, start_line=1)
+            else:
+                yield from self._scan_file(path, window, max_chars)
+
+    def _scan_lines(self, path: Path, offset: int = 0, start_line: int = 1) -> Iterable[ContextChunk]:
+        """One chunk per JSONL line; chunk ids stay stable when the file grows."""
+        raw = b""
+        try:
+            if offset:
+                with path.open("rb") as fh:
+                    fh.seek(offset)
+                    raw = fh.read()
+            else:
+                raw = path.read_bytes()
+        except OSError:
+            return
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = None
+        text = raw.decode("utf-8", "replace")
+        lines = text.splitlines()
+        line_no = start_line
+        for line in lines:
+            stripped = line.strip()
+            if not stripped:
+                line_no += 1
+                continue
+            try:
+                entry = json.loads(stripped)
+            except json.JSONDecodeError:
+                line_no += 1
+                continue
+            if not isinstance(entry, dict):
+                line_no += 1
+                continue
+            role, body, stamp = _message(entry)
+            if body.strip():
+                yield ContextChunk(
+                    kind=Kind.SESSION,
+                    title=f"{path.stem} / line {line_no}",
+                    content=f"{role}: {body.strip()}",
+                    scope=self.spec.scope,
+                    priority=self.spec.priority,
+                    tags=["session", "line", path.stem],
+                    provenance=Provenance(source="session", path=str(path), locator=f"line:{line_no}", mtime=mtime),
+                    created_at=stamp,
+                    updated_at=stamp or mtime,
+                    metadata={"granularity": "line", "line": line_no, "role": role, "file": path.name},
+                )
+            line_no += 1
+        self._line_counts[str(path)] = line_no - 1
+
+    def scan_append(self, path: Path, offset: int):
+        start = self._line_counts.get(str(path), 0) + 1
+        chunks = list(self._scan_lines(path, offset=offset, start_line=start))
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = offset
+        return chunks, size
 
     def _scan_file(self, path: Path, window: int, max_chars: int) -> Iterable[ContextChunk]:
         text = read_text(path)

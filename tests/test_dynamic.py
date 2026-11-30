@@ -91,5 +91,62 @@ class DynamicIndexTest(unittest.TestCase):
         self.assertIn("epsilon marker", text)
 
 
+class LineLevelSessionTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "sessions").mkdir()
+        self.session = self.root / "sessions" / "line.jsonl"
+        with self.session.open("w", encoding="utf-8") as fh:
+            fh.write(turn("user", "first", 10))
+            fh.write(turn("assistant", "second", 11))
+
+        cfg = Config(engine=EngineConfig(budget_tokens=800))
+        cfg.sources = [
+            SourceSpec(
+                type="session",
+                path=str(self.root / "sessions"),
+                priority=0.45,
+                options={"granularity": "line"},
+            ),
+        ]
+        self.engine = ContextEngine.from_config(cfg)
+        self.engine.index()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _session_chunks(self):
+        return [c for c in self.engine.chunks if c.kind is Kind.SESSION]
+
+    def test_one_chunk_per_line(self):
+        chunks = self._session_chunks()
+        self.assertEqual(len(chunks), 2)
+        self.assertEqual({c.provenance.locator for c in chunks}, {"line:1", "line:2"})
+        self.assertTrue(all(c.metadata["granularity"] == "line" for c in chunks))
+
+    def test_append_keeps_existing_ids(self):
+        before = {c.id: c.content for c in self._session_chunks()}
+        with self.session.open("a", encoding="utf-8") as fh:
+            fh.write(turn("user", "third", 12))
+        report = self.engine.refresh(force=True)
+        self.assertEqual(report["appended"], 1)
+        after = {c.id: c.content for c in self._session_chunks()}
+        self.assertEqual(len(after), 3)
+        for cid, content in before.items():
+            self.assertEqual(after[cid], content)
+        self.assertIn("line:3", {c.provenance.locator for c in self._session_chunks()})
+
+    def test_rewrite_replaces_line_file(self):
+        old_ids = {c.id for c in self._session_chunks()}
+        self.session.write_text(turn("user", "rewritten", 20), encoding="utf-8")
+        report = self.engine.refresh(force=True)
+        self.assertEqual(report["appended"], 0)
+        chunks = self._session_chunks()
+        self.assertEqual(len(chunks), 1)
+        self.assertIn("rewritten", chunks[0].content)
+        self.assertFalse(old_ids & {c.id for c in chunks})
+
+
 if __name__ == "__main__":
     unittest.main()

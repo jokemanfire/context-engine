@@ -198,7 +198,24 @@ ctxe serve --port 8787 --watch --watch-interval 2
 # 或 POST /v1/reindex 触发一次增量刷新
 ```
 
-粒度是**文件级**：一个 JSONL 追加一行，就重算该文件的会话窗口（所以最后那个窗口会吸收新 turn，而不是每轮多出一个碎片块）。这不是流式数据库；如果单个会话文件特别大，按会话切文件比调大窗口更划算。
+### 两种存储粒度（可选）
+
+| granularity | 块 | 追加时 | 适合 |
+|---|---|---|---|
+| `window`（默认） | 每 N 轮 / 2400 字一个窗口 | 重算该文件的窗口，尾窗口吸收新 turn | 喂给模型，保留上下文 |
+| `line` | 每行一个块，`locator=line:<n>` | 只解析新增字节，旧块 id 不变 | 审计、精确召回、超长会话 |
+
+```toml
+[[sources]]
+type = "session"
+path = "~/.openclaw/agent/sessions"
+granularity = "line"      # 不写就是 window
+```
+
+行级是 **append-only**：文件变大且来源支持追加时，`refresh()` 只读新增字节、追加新块；
+文件被重写（变小/内容替换）才回退为整文件重扫。代价是单行块缺少上下文，所以默认仍是窗口。
+
+这不是流式数据库；如果单个会话文件特别大，按会话切文件比调大窗口更划算。
 
 ## 检索是插件，不是内建真理
 
@@ -313,7 +330,7 @@ src/context_engine/
   distill/         # dataset / compress / train / evaluate / integrity
   interfaces/      # cli / http / mcp
 examples/          # demo 语料 + 配置
-tests/             # 51 个单元与端到端测试
+tests/             # 54 个单元与端到端测试
 docs/              # 架构、蒸馏、社区提案
 ```
 
@@ -328,7 +345,7 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 覆盖：IR 往返、分块、四类 source、排序、去重、预算、截断、持久化、HTTP、MCP 全链路、蒸馏数据、压缩指标；
 以及技能原子性、工具/资源解析与可用工具过滤、`ProtectionError`、`allow-overflow`、代码块保留与
 `verify_preservation` 零丢失校验。检索契约、实体关联、融合排序与插件加载。增量刷新：追加/修改/删除、
-自动刷新节流。共 51 个测试。
+自动刷新节流、行级 append-only。共 54 个测试。
 
 ## 现状与边界
 

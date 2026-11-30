@@ -36,8 +36,10 @@ ctxe train --dataset data/ctx-sft.jsonl --dry-run
 
 ## Status
 
-51 tests, no runtime dependencies, no trained weights included.
-Session transcripts are indexed incrementally: file `(mtime, size)` signatures,
+54 tests, no runtime dependencies, no trained weights included.
+Session transcripts support two granularities: `window` (default, N turns per
+chunk) and `line` (one chunk per JSONL line, append-only with stable ids).
+They are indexed incrementally: file `(mtime, size)` signatures,
 per-file chunk replacement, optional throttled auto-refresh and `serve --watch`.
 Retrieval is pluggable (BM25 / entity graph / vector baseline / `module:Class`
 plugins) with explainable weighted or RRF fusion.

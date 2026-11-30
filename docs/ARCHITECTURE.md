@@ -132,9 +132,17 @@ Two triggers:
   before ranking, throttled by monotonic time;
 - explicit `ctxe serve --watch` loop or `POST /v1/reindex` under the server lock.
 
-Granularity is a file. Appending one line to a session JSONL re-windows that file,
-so the tail window absorbs the new turn instead of adding a fragment per turn.
-This is not a streaming store; rotate very large transcripts by session.
+Refresh granularity is a file, but session chunks have two storage granularities:
+
+- `window` (default): N turns per chunk. Appending re-windows the file, so the
+  tail window absorbs the new turn.
+- `line`: one chunk per JSONL line with `locator=line:<n>`. When a file only grew,
+  `Source.scan_append(path, offset)` parses just the new bytes and returns
+  `(chunks, consumed)`; the engine keeps old ids and appends. Rewrites fall back
+  to a full-file rescan.
+
+`line` is for audit-grade recall and very long transcripts; `window` is for prompt
+assembly where surrounding turns matter.
 
 ## 7. Failure modes
 

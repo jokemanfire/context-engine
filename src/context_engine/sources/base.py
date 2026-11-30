@@ -70,6 +70,7 @@ def read_text(path: Path, limit: int = 1_000_000) -> str:
 
 class Source:
     type = "base"
+    supports_append = False
 
     def __init__(self, spec):
         self.spec = spec
@@ -79,6 +80,15 @@ class Source:
 
     def candidate_files(self) -> list[Path]:  # pragma: no cover - interface
         """Every file this source could emit chunks from (for change detection)."""
+        raise NotImplementedError
+
+    def scan_append(self, path: Path, offset: int):  # pragma: no cover - optional
+        """Return (new_chunks, consumed_offset) for bytes appended since ``offset``.
+
+        Only sources that can produce stable, append-only chunks set
+        ``supports_append = True``. The engine falls back to a full file rescan
+        for everything else.
+        """
         raise NotImplementedError
 
     def paths(self) -> list[Path]:

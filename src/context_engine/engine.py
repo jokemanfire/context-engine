@@ -35,6 +35,8 @@ class ContextEngine:
         self._pipelines: dict[tuple[str, ...], object] = {}
         self._sources: list = []
         self._signature: dict[str, tuple[float, int]] = {}
+        self._file_sources: dict[str, object] = {}
+        self._offsets: dict[str, int] = {}
         self._last_refresh = 0.0
         self.chunks: list[ContextChunk] = []
         self.indexed_at: float | None = None
@@ -58,19 +60,23 @@ class ContextEngine:
         self.chunks = chunks
         self.indexed_at = time.time()
         self._signature = self._compute_signature()
+        self._offsets = {path: sig[1] for path, sig in self._signature.items()}
         self._pipelines.clear()
         return chunks
 
     # -- live refresh -----------------------------------------------------
     def _compute_signature(self) -> dict[str, tuple[float, int]]:
         signature: dict[str, tuple[float, int]] = {}
+        self._file_sources = {}
         for source in self._sources:
             for path in source.candidate_files():
                 try:
                     stat = path.stat()
                 except OSError:
                     continue
-                signature[str(path)] = (stat.st_mtime, stat.st_size)
+                key = str(path)
+                signature[key] = (stat.st_mtime, stat.st_size)
+                self._file_sources[key] = source
         return signature
 
     def refresh(self, force: bool = False) -> dict:
@@ -97,10 +103,31 @@ class ContextEngine:
             return {"changed": 0, "chunks": len(self.chunks)}
 
         fresh: list[ContextChunk] = []
-        wanted = [Path(p) for p in changed]
-        for source in self._sources:
-            fresh.extend(source.scan(paths=wanted))
-        kept = [c for c in self.chunks if not (c.provenance.path in touched)]
+        replaced: set[str] = set(removed)
+        appended = 0
+        for path in changed:
+            old = self._signature.get(path)
+            new = new_signature[path]
+            source = self._file_sources.get(path)
+            if (
+                old is not None
+                and new[1] > old[1]
+                and source is not None
+                and getattr(source, "supports_append", False)
+            ):
+                # Append-only source (line-level sessions): keep old chunks and
+                # only parse the new bytes, so ids and windows never shift.
+                chunks, consumed = source.scan_append(Path(path), old[1])
+                fresh.extend(chunks)
+                self._offsets[path] = consumed
+                appended += 1
+            else:
+                replaced.add(path)
+        if replaced:
+            wanted = [Path(p) for p in replaced]
+            for source in self._sources:
+                fresh.extend(source.scan(paths=wanted))
+        kept = [c for c in self.chunks if not (c.provenance.path in replaced)]
         seen: set[str] = set()
         merged: list[ContextChunk] = []
         for chunk in kept + fresh:
@@ -113,8 +140,12 @@ class ContextEngine:
         self._signature = new_signature
         self.indexed_at = time.time()
         self._pipelines.clear()
+        for path, sig in new_signature.items():
+            if path in replaced:
+                self._offsets[path] = sig[1]
         return {
             "changed": len(changed),
+            "appended": appended,
             "removed": len(removed),
             "chunks": len(self.chunks),
         }

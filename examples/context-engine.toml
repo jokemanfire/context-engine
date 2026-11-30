@@ -54,3 +54,4 @@ path = "demo_data/sessions"
 scope = "personal"
 priority = 0.45
 window = 6
+# granularity = "line"   # optional: one chunk per JSONL line, append-only
