@@ -1,0 +1,47 @@
+# Demo config: four sources, one abstraction.
+name = "context-engine-demo"
+
+[engine]
+budget_tokens = 1200
+dup_threshold = 0.85
+half_life_days = 30.0
+
+[engine.kind_weights]
+instruction = 1.0
+memory = 0.9
+fact = 0.85
+skill = 0.8
+doc = 0.6
+session = 0.5
+
+[engine.mix]
+relevance = 0.45
+kind = 0.25
+recency = 0.15
+priority = 0.15
+
+[[sources]]
+type = "memory"
+path = ["demo_data/memory/MEMORY.md", "demo_data/memory/USER.md", "demo_data/memory"]
+scope = "personal"
+priority = 0.6
+
+[[sources]]
+type = "skills"
+path = "demo_data/skills"
+scope = "personal"
+priority = 0.8
+
+[[sources]]
+type = "files"
+path = "demo_data/docs"
+scope = "project"
+priority = 0.5
+kind = "doc"
+
+[[sources]]
+type = "session"
+path = "demo_data/sessions"
+scope = "personal"
+priority = 0.45
+window = 6

@@ -1,0 +1,230 @@
+"""Config model + TOML loading and the `openclaw` preset."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .rank import DEFAULT_KIND_WEIGHTS, DEFAULT_MIX
+
+
+@dataclass
+class SourceSpec:
+    type: str
+    path: str | list[str] | None = None
+    scope: str = "global"
+    priority: float = 0.5
+    options: dict[str, Any] = field(default_factory=dict)
+
+    def paths(self) -> list[str]:
+        if self.path is None:
+            return []
+        if isinstance(self.path, str):
+            return [self.path]
+        return [str(p) for p in self.path]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "type": self.type,
+            "path": self.path,
+            "scope": self.scope,
+            "priority": self.priority,
+            "options": self.options,
+        }
+
+    def to_toml(self) -> str:
+        lines = ["[[sources]]", f'type = "{self.type}"']
+        if isinstance(self.path, list):
+            rendered = ", ".join('"%s"' % _esc(p) for p in self.path)
+            lines.append(f"path = [{rendered}]")
+        elif self.path:
+            lines.append(f'path = "{_esc(self.path)}"')
+        lines.append(f'scope = "{_esc(self.scope)}"')
+        lines.append(f"priority = {float(self.priority):.2f}")
+        for key, value in self.options.items():
+            if isinstance(value, bool):
+                lines.append(f"{key} = {'true' if value else 'false'}")
+            elif isinstance(value, (int, float)):
+                lines.append(f"{key} = {value}")
+            elif isinstance(value, list):
+                lines.append(f"{key} = [{', '.join(repr(v) for v in value)}]")
+            else:
+                lines.append(f'{key} = "{_esc(str(value))}"')
+        return "\n".join(lines) + "\n"
+
+
+def _rebase(path: str | list[str] | None, base: Path) -> str | list[str] | None:
+    if path is None:
+        return None
+    if isinstance(path, list):
+        return [_rebase_one(p, base) for p in path]
+    return _rebase_one(path, base)
+
+
+def _rebase_one(raw: str, base: Path) -> str:
+    p = Path(raw).expanduser()
+    if not p.is_absolute():
+        p = base / p
+    return str(p)
+
+
+def _esc(text: str) -> str:
+    return text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+@dataclass
+class EngineConfig:
+    budget_tokens: int = 2000
+    dup_threshold: float = 0.85
+    half_life_days: float = 30.0
+    kind_weights: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_KIND_WEIGHTS))
+    mix: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_MIX))
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "EngineConfig":
+        cfg = cls()
+        for key in ("budget_tokens", "dup_threshold", "half_life_days"):
+            if key in data:
+                setattr(cfg, key, float(data[key]) if key != "budget_tokens" else int(data[key]))
+        if isinstance(data.get("kind_weights"), dict):
+            cfg.kind_weights.update({str(k): float(v) for k, v in data["kind_weights"].items()})
+        if isinstance(data.get("mix"), dict):
+            cfg.mix.update({str(k): float(v) for k, v in data["mix"].items()})
+        return cfg
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "budget_tokens": self.budget_tokens,
+            "dup_threshold": self.dup_threshold,
+            "half_life_days": self.half_life_days,
+            "kind_weights": self.kind_weights,
+            "mix": self.mix,
+        }
+
+
+@dataclass
+class Config:
+    sources: list[SourceSpec] = field(default_factory=list)
+    engine: EngineConfig = field(default_factory=EngineConfig)
+    name: str = "context-engine"
+    path: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any], path: str | None = None) -> "Config":
+        base = Path(path).expanduser().resolve().parent if path else None
+        sources: list[SourceSpec] = []
+        for item in data.get("sources", []):
+            spec = SourceSpec(**{k: v for k, v in item.items() if k in SourceSpec.__dataclass_fields__})
+            if base is not None:
+                spec.path = _rebase(spec.path, base)
+            sources.append(spec)
+        engine = EngineConfig.from_dict(data.get("engine", {}))
+        return cls(sources=sources, engine=engine, name=data.get("name", "context-engine"), path=path)
+
+    def to_toml(self) -> str:
+        lines = [
+            "# Context Engine config -- one entry per context source.",
+            "# kind is decided by the source adapter; scope/priority are policy.",
+            f'name = "{_esc(self.name)}"',
+            "",
+            "[engine]",
+            f"budget_tokens = {int(self.engine.budget_tokens)}",
+            f"dup_threshold = {self.engine.dup_threshold:.2f}",
+            f"half_life_days = {self.engine.half_life_days:.1f}",
+            "",
+            "[engine.kind_weights]",
+        ]
+        for kind, weight in self.engine.kind_weights.items():
+            lines.append(f'{kind} = {float(weight):.2f}')
+        lines.append("")
+        lines.append("[engine.mix]")
+        for key, value in self.engine.mix.items():
+            lines.append(f"{key} = {float(value):.2f}")
+        lines.append("")
+        for spec in self.sources:
+            lines.append(spec.to_toml())
+        return "\n".join(lines).rstrip() + "\n"
+
+
+def _workspace_home() -> str:
+    env = os.environ.get("CONTEXT_ENGINE_HOME")
+    if env:
+        return env
+    return os.environ.get("OPENCLAW_WORKSPACE") or str(Path.home() / ".openclaw" / "workspace")
+
+
+def openclaw_preset(home: str | None = None) -> Config:
+    """Preset for an OpenClaw-style workspace.
+
+    Memory files, skill manuals, docs and session logs are all present; the
+    engine treats them as four sources of the same abstraction.
+    """
+    home = str(Path(home).expanduser()) if home else _workspace_home()
+    workspace = Path(home)
+    sources = [
+        SourceSpec(
+            type="memory",
+            path=[
+                str(workspace / "MEMORY.md"),
+                str(workspace / "USER.md"),
+                str(workspace / "memory"),
+            ],
+            priority=0.6,
+        ),
+        SourceSpec(
+            type="files",
+            path=[str(workspace / "AGENTS.md"), str(workspace / "SOUL.md")],
+            priority=0.8,
+            options={"kind": "instruction", "tags": ["workspace"]},
+        ),
+        SourceSpec(
+            type="skills",
+            path=[
+                str(Path.home() / ".openclaw" / "agents" / "main" / "agent" / "workshop-skills"),
+                str(Path.home() / ".openclaw" / "plugin-skills"),
+            ],
+            priority=0.8,
+        ),
+        SourceSpec(
+            type="session",
+            path=[str(Path.home() / ".openclaw" / "agents" / "main" / "sessions")],
+            priority=0.45,
+            options={"window": 6},
+        ),
+    ]
+    return Config(name="openclaw-workspace", sources=sources, engine=EngineConfig(budget_tokens=4000))
+
+
+def default_config(root: str | Path = ".") -> Config:
+    root = Path(root).expanduser()
+    sources: list[SourceSpec] = []
+    memory: list[str] = []
+    for name in ("MEMORY.md", "USER.md"):
+        if (root / name).exists():
+            memory.append(str(root / name))
+    if (root / "memory").is_dir():
+        memory.append(str(root / "memory"))
+    if memory:
+        sources.append(SourceSpec(type="memory", path=memory, priority=0.6))
+    docs_dir = root / "docs"
+    sources.append(SourceSpec(type="files", path=str(docs_dir if docs_dir.is_dir() else root), priority=0.5))
+    if (root / "skills").is_dir():
+        sources.append(SourceSpec(type="skills", path=str(root / "skills"), priority=0.8))
+    return Config(name=root.name or "context-engine", sources=sources)
+
+
+def load_config(path: str | Path | None = None, root: str | Path = ".") -> Config:
+    if path:
+        p = Path(path).expanduser()
+        with p.open("rb") as fh:
+            data = tomllib.load(fh)
+        return Config.from_dict(data, path=str(p))
+    for candidate in ("context-engine.toml", ".context-engine.toml"):
+        p = Path(root).expanduser() / candidate
+        if p.is_file():
+            with p.open("rb") as fh:
+                return Config.from_dict(tomllib.load(fh), path=str(p))
+    return default_config(root)

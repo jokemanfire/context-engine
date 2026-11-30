@@ -1,0 +1,156 @@
+"""MCP (stdio, JSON-RPC 2.0) interface.
+
+Tools: context_search, context_assemble, context_compress, context_stats.
+Wire it into any MCP host:
+
+    {"mcpServers": {"context-engine": {"command": "ctxe", "args": ["mcp", "-c", "context-engine.toml"]}}}
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from typing import Any
+
+from ..engine import ContextEngine
+from ..distill.compress import load_student
+from ..distill.evaluate import evaluate_compression
+
+PROTOCOL_VERSION = "2024-11-05"
+
+TOOLS = [
+    {
+        "name": "context_search",
+        "description": "Search unified context (memory, skills, session, docs) and return ranked chunks with provenance.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "limit": {"type": "integer", "default": 8},
+                "kinds": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "context_assemble",
+        "description": "Assemble a token-budgeted context pack for a query, deduplicated across sources.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "budget_tokens": {"type": "integer"},
+                "kinds": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "context_compress",
+        "description": "Compress a pack (or an assembled query) with a distilled context model or the extractive baseline.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "text": {"type": "string"},
+                "max_tokens": {"type": "integer", "default": 400},
+                "model": {"type": "string", "default": "heuristic"},
+            },
+        },
+    },
+    {
+        "name": "context_stats",
+        "description": "Index statistics: chunk counts and tokens by kind.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+]
+
+
+class McpServer:
+    def __init__(self, engine: ContextEngine, out=None):
+        self.engine = engine
+        self.out = out or sys.stdout
+
+    def _reply(self, msg_id: Any, result: Any) -> None:
+        self.out.write(json.dumps({"jsonrpc": "2.0", "id": msg_id, "result": result}, ensure_ascii=False) + "\n")
+        self.out.flush()
+
+    def _error(self, msg_id: Any, code: int, message: str) -> None:
+        self.out.write(json.dumps({"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": message}}, ensure_ascii=False) + "\n")
+        self.out.flush()
+
+    def handle(self, message: dict) -> None:
+        method = message.get("method")
+        msg_id = message.get("id")
+        params = message.get("params") or {}
+        if method == "initialize":
+            self._reply(msg_id, {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": "context-engine", "version": "0.1.0"},
+            })
+            return
+        if method in ("notifications/initialized", "notifications/cancelled"):
+            return
+        if method == "ping":
+            self._reply(msg_id, {})
+            return
+        if method == "tools/list":
+            self._reply(msg_id, {"tools": TOOLS})
+            return
+        if method == "tools/call":
+            name = params.get("name")
+            args = params.get("arguments") or {}
+            try:
+                text = self._call(name, args)
+                self._reply(msg_id, {"content": [{"type": "text", "text": text}], "isError": False})
+            except Exception as exc:
+                self._reply(msg_id, {"content": [{"type": "text", "text": f"error: {exc}"}], "isError": True})
+            return
+        self._error(msg_id, -32601, f"method not found: {method}")
+
+    def _call(self, name: str, args: dict) -> str:
+        if name == "context_search":
+            hits = self.engine.search(
+                str(args.get("query", "")),
+                limit=int(args.get("limit", 8)),
+                kinds=args.get("kinds"),
+            )
+            return json.dumps([h.to_dict() for h in hits], ensure_ascii=False, indent=1)
+        if name == "context_assemble":
+            bundle = self.engine.assemble(
+                str(args.get("query", "")),
+                budget_tokens=args.get("budget_tokens"),
+                kinds=args.get("kinds"),
+            )
+            return bundle.render()
+        if name == "context_compress":
+            text = args.get("text") or self.engine.assemble(str(args.get("query", "")),
+                                                           budget_tokens=args.get("budget_tokens")).render()
+            student = load_student(str(args.get("model", "heuristic")))
+            compressed = student.compress(str(text), int(args.get("max_tokens", 400)))
+            return compressed + "\n\n" + json.dumps(evaluate_compression(str(text), compressed))
+        if name == "context_stats":
+            return json.dumps(self.engine.stats(), ensure_ascii=False, indent=1)
+        raise ValueError(f"unknown tool: {name}")
+
+    def serve(self) -> None:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                message = json.loads(line)
+            except json.JSONDecodeError:
+                self._error(None, -32700, "parse error")
+                continue
+            if isinstance(message, list):
+                for item in message:
+                    self.handle(item)
+            else:
+                self.handle(message)
+
+
+def serve(engine: ContextEngine) -> None:
+    engine.ensure_index()
+    McpServer(engine).serve()

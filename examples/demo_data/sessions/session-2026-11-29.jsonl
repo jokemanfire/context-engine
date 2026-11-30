@@ -1,0 +1,8 @@
+{"role":"user","content":"记忆、skill、会话上下文都是文本，为什么不统一成一个上下文引擎？","timestamp":"2026-11-29T21:02:00+08:00"}
+{"role":"assistant","content":"可以。三者只差生命周期和治理策略，用 kind/scope/priority 描述即可，底层保留一个装配器。","timestamp":"2026-11-29T21:02:20+08:00"}
+{"role":"user","content":"上层要给不同用户接口，CLI、HTTP，最好还能被 Agent 直接调用。","timestamp":"2026-11-29T21:03:00+08:00"}
+{"role":"assistant","content":"那就加 MCP stdio 接口；三个适配器都只调用 engine.search / engine.assemble。","timestamp":"2026-11-29T21:03:15+08:00"}
+{"role":"user","content":"再提供一个接口，能蒸馏成一个上下文小模型。","timestamp":"2026-11-29T21:04:00+08:00"}
+{"role":"assistant","content":"用上下文包做 SFT：完整包当输入，压缩包当目标；导出 jsonl 后用 LoRA 训练 0.5B 级别的小模型，推理侧实现同一个 compress 接口。","timestamp":"2026-11-29T21:04:30+08:00"}
+{"role":"user","content":"预算怎么控制？","timestamp":"2026-11-29T21:05:00+08:00"}
+{"role":"assistant","content":"排序后按 token 预算贪心装箱，超预算的块记录 reason=budget；近重复块按 Jaccard 去重。","timestamp":"2026-11-29T21:05:20+08:00"}

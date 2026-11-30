@@ -1,0 +1,91 @@
+# Architecture
+
+## 1. One intermediate representation
+
+```python
+ContextChunk(
+    id, kind, title, content,
+    scope, priority, tags,
+    provenance(path, locator, mtime),
+    created_at, updated_at, metadata,
+    token_estimate,
+)
+```
+
+`id` is content-addressed over kind + source + path + locator + title + content.
+Two sources that produce byte-identical chunks collapse at index time; near-duplicates
+collapse at assembly time (`dedup.py`, 5-char shingles + Jaccard).
+
+`kind` is closed on purpose: `instruction | memory | skill | session | doc | fact`.
+A new storage format should map onto an existing kind first; only a genuinely new
+role in the prompt justifies a new kind.
+
+## 2. Sources are adapters, not subsystems
+
+| Adapter | Input | Chunking rule |
+|---|---|---|
+| `memory` | `MEMORY.md`, `USER.md`, `memory/*.md` | markdown headings, packed to 1600 chars |
+| `skills` | `**/SKILL.md` | frontmatter (name/description) + heading sections |
+| `session` | `*.jsonl` | windows of N turns / 2400 chars |
+| `files` | any text tree | markdown headings, extension + skip-dir filters |
+
+All four emit `ContextChunk`; none of them rank, budget or render. That logic lives
+once, in `engine.py`, so every interface inherits identical behavior.
+
+## 3. Scoring
+
+```
+score = 0.45 * relevance          # BM25-lite, CJK unigrams+bigrams
+      + 0.25 * kind_prior         # instruction 1.0 ... session 0.5
+      + 0.15 * recency            # half-life 30 days, provenance.mtime fallback
+      + 0.15 * priority           # explicit per-source/per-chunk policy
+```
+
+Relevance uses absolute saturation `rel / (rel + 1)` rather than batch
+normalization: the best of a set of bad matches must not score 1.0.
+
+With an empty query the weights become `0.4 * kind + 0.3 * recency + 0.3 * priority`,
+which is useful for "give me the standing context" requests.
+
+## 4. Assembly invariants
+
+1. Sort by score, then suppress near-duplicates (`dup_threshold`, default 0.85).
+2. Greedy pack: `chunk.tokens + 12` header overhead must fit the remaining budget.
+3. Rejected chunks are returned in `bundle.dropped` with `reason` in
+   `{duplicate, budget}` — never silently dropped.
+4. If nothing fits, the top chunk is truncated to the budget and `truncated=True`.
+5. `used_tokens <= budget_tokens` always holds.
+
+Rendered packs carry a compact header per chunk:
+
+```
+--- [memory] 工作方式 @ MEMORY.md#工作方式
+```
+
+Basename + locator is enough for a model to cite; full absolute provenance stays
+in `bundle.to_dict()["chunks"][i]["provenance"]`.
+
+## 5. Extension points
+
+| Want to change | Do this | Do not |
+|---|---|---|
+| New storage format | add `sources/X.py`, map to an existing `Kind` | add a parallel retriever |
+| Exact tokens | `set_tokenizer(fn)` | fork the budget logic |
+| Semantic retrieval | add an embedding channel to `Ranker` | bypass the bundle |
+| Different context model | implement `compress(text, max_tokens)` | change the CLI per model |
+| New interface | call `engine.search/assemble` | reimplement ranking |
+
+## 6. Persistence
+
+`engine.save(path)` writes versioned JSON (`chunks` + `indexed_at`).
+`engine.load(path)` restores it. There is no background watcher yet: indexes are
+rebuilt on process start (`ctxe index`, `ctxe serve`, MCP boot). For a long-running
+server, `POST /v1/reindex` refreshes under a lock.
+
+## 7. Failure modes
+
+- Missing paths are skipped, not fatal.
+- Unreadable / huge (>1 MB) files are skipped by the adapters.
+- Invalid JSONL lines in transcripts are skipped.
+- Unknown source `type` raises at startup with the accepted list.
+- HTTP bodies are bounded (2 MB) and malformed JSON becomes `{}`.

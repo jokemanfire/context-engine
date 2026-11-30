@@ -1,0 +1,40 @@
+# Context Engine
+
+> Memory, skills, session transcripts and docs are all text, and all of them end up in a prompt.
+> Same substrate, so why run four retrieval pipelines?
+
+Context Engine turns them into one `ContextChunk` representation and one assembler
+(rank → dedupe → token budget), exposed through four thin interfaces:
+
+- Python API
+- `ctxe` CLI
+- HTTP/JSON
+- MCP (stdio)
+
+It also ships a distillation interface: context packs → SFT jsonl → LoRA small model,
+with a single runtime contract `compress(text, max_tokens) -> str`.
+
+## Why unify
+
+The artifacts differ in lifecycle and governance, not in architecture. Encode the
+difference as `kind / scope / priority / provenance` metadata and share one ranker,
+one dedupe pass, one hard budget, one distillation path. Separate systems duplicate
+facts, each estimate tokens differently, and cannot be compressed as a whole.
+
+## Quick start
+
+```bash
+python -m pip install -e .
+ctxe -c examples/context-engine.toml stats
+ctxe -c examples/context-engine.toml pack "how is the token budget enforced" --budget 600
+ctxe distill --queries-file examples/queries.txt --out data/ctx-sft.jsonl
+ctxe train --dataset data/ctx-sft.jsonl --dry-run
+```
+
+## Status
+
+27 tests, no runtime dependencies, no trained weights included.
+Ranking is lexical (BM25-lite); embeddings are a planned, isolated channel.
+See `docs/ARCHITECTURE.md` and `docs/DISTILLATION.md`.
+
+Apache-2.0. Community proposal: `docs/PROPOSAL.md`.

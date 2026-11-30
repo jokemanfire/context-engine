@@ -1,0 +1,338 @@
+"""`ctxe` -- the operator-facing interface over the Context Engine."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from ..config import Config, default_config, load_config, openclaw_preset
+from ..distill.compress import load_student
+from ..distill.dataset import auto_queries, build_records, write_jsonl
+from ..distill.evaluate import evaluate_compression
+from ..distill.train import train as train_model
+from ..engine import ContextEngine
+from ..ir import Kind
+from ..tokenizer import count_tokens
+from . import http as http_api
+from . import mcp as mcp_api
+
+
+def _common() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("-c", "--config", default=argparse.SUPPRESS, help="path to context-engine.toml")
+    parser.add_argument("--root", default=argparse.SUPPRESS, help="directory used for config discovery")
+    parser.add_argument("--preset", default=argparse.SUPPRESS, choices=["openclaw", "default"])
+    parser.add_argument("--home", default=argparse.SUPPRESS, help="workspace root for --preset openclaw")
+    return parser
+
+
+def _engine(args: argparse.Namespace) -> ContextEngine:
+    preset = getattr(args, "preset", None)
+    if preset == "openclaw":
+        cfg = openclaw_preset(getattr(args, "home", None))
+    elif preset == "default":
+        cfg = default_config(getattr(args, "root", "."))
+    else:
+        cfg = load_config(getattr(args, "config", None), root=getattr(args, "root", "."))
+    engine = ContextEngine.from_config(cfg)
+    engine.index()
+    return engine
+
+
+def _print(payload) -> None:
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    out_dir = Path(args.dir).expanduser()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    target = out_dir / "context-engine.toml"
+    if target.exists() and not args.force:
+        print(f"refusing to overwrite {target}; pass --force", file=sys.stderr)
+        return 2
+    cfg = openclaw_preset(getattr(args, "home", None)) if getattr(args, "preset", None) == "openclaw" else default_config(out_dir)
+    target.write_text(cfg.to_toml(), encoding="utf-8")
+    print(target)
+    return 0
+
+
+def cmd_sources(args: argparse.Namespace) -> int:
+    engine = _engine(args)
+    specs = [s.to_dict() for s in engine.sources]
+    if args.json:
+        _print(specs)
+        return 0
+    for spec in specs:
+        paths = spec["path"] if isinstance(spec["path"], list) else [spec["path"]]
+        print(f"{spec['type']:<8} scope={spec['scope']:<10} priority={spec['priority']:.2f}")
+        for path in paths:
+            if path:
+                print(f"         {path}")
+    return 0
+
+
+def cmd_stats(args: argparse.Namespace) -> int:
+    _print(_engine(args).stats())
+    return 0
+
+
+def cmd_index(args: argparse.Namespace) -> int:
+    engine = _engine(args)
+    stats = engine.stats()
+    if args.save:
+        path = engine.save(args.save)
+        stats["saved_to"] = str(path)
+    _print(stats)
+    return 0
+
+
+def cmd_search(args: argparse.Namespace) -> int:
+    engine = _engine(args)
+    hits = engine.search(args.query, limit=args.limit, kinds=args.kind, scope=args.scope)
+    if args.json:
+        _print([h.to_dict() for h in hits])
+        return 0
+    if not hits:
+        print("no matches")
+        return 0
+    for hit in hits:
+        c = hit.chunk
+        location = c.provenance.path or c.provenance.source
+        print(f"{hit.score:.3f}  [{c.kind.value}] {c.title}  ({location})")
+        first = c.content.strip().splitlines()[0][:120]
+        print(f"       {first}")
+    return 0
+
+
+def cmd_pack(args: argparse.Namespace) -> int:
+    engine = _engine(args)
+    bundle = engine.assemble(args.query, budget_tokens=args.budget, kinds=args.kind, scope=args.scope)
+    if args.json:
+        _print(bundle.to_dict())
+    elif args.messages:
+        _print(bundle.to_messages())
+    else:
+        sys.stdout.write(bundle.render())
+    if args.out:
+        Path(args.out).expanduser().write_text(bundle.render(), encoding="utf-8")
+    return 0
+
+
+def cmd_compress(args: argparse.Namespace) -> int:
+    engine = _engine(args)
+    if args.file:
+        text = Path(args.file).expanduser().read_text(encoding="utf-8")
+    else:
+        if not args.query:
+            print("pass --query or --file", file=sys.stderr)
+            return 2
+        text = engine.assemble(args.query, budget_tokens=args.budget).render()
+    student = load_student(args.model)
+    compressed = student.compress(text, args.max_tokens)
+    if args.out:
+        Path(args.out).expanduser().write_text(compressed, encoding="utf-8")
+    sys.stdout.write(compressed.rstrip() + "\n")
+    if args.metrics:
+        _print(evaluate_compression(text, compressed))
+    return 0
+
+
+def cmd_distill(args: argparse.Namespace) -> int:
+    engine = _engine(args)
+    queries: list[str] = list(args.query or [])
+    if args.queries_file:
+        text = Path(args.queries_file).expanduser().read_text(encoding="utf-8")
+        queries.extend(line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#"))
+    if not queries:
+        queries = auto_queries(engine, limit=args.limit or 32)
+    teacher = load_student(args.teacher)
+    records = build_records(
+        engine,
+        queries,
+        teacher,
+        target_tokens=args.target_tokens,
+        budget_tokens=args.budget,
+        limit=args.limit,
+    )
+    n = write_jsonl(records, args.out)
+    summary = {
+        "dataset": str(Path(args.out).expanduser()),
+        "records": n,
+        "queries": len(queries),
+        "teacher": getattr(teacher, "name", teacher.__class__.__name__),
+        "target_tokens": args.target_tokens,
+    }
+    if n == 0:
+        print("warning: no records produced (empty index?)", file=sys.stderr)
+    _print(summary)
+    return 0
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    original = Path(args.original).expanduser().read_text(encoding="utf-8")
+    if args.compressed:
+        compressed = Path(args.compressed).expanduser().read_text(encoding="utf-8")
+    else:
+        compressed = load_student(args.model).compress(original, args.max_tokens)
+    _print(evaluate_compression(original, compressed))
+    return 0
+
+
+def cmd_train(args: argparse.Namespace) -> int:
+    ns = argparse.Namespace(
+        dataset=args.dataset,
+        model=args.model,
+        out=args.out,
+        epochs=args.epochs,
+        lr=args.lr,
+        max_seq_len=args.max_seq_len,
+        lora_r=args.lora_r,
+        batch_size=args.batch_size,
+        grad_accum=args.grad_accum,
+        cpu=args.cpu,
+        dry_run=args.dry_run,
+    )
+    try:
+        report = train_model(ns)
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    _print(report)
+    return 0
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    engine = _engine(args)
+    http_api.serve(engine, host=args.host, port=args.port)
+    return 0
+
+
+def cmd_mcp(args: argparse.Namespace) -> int:
+    mcp_api.serve(_engine(args))
+    return 0
+
+
+def cmd_selftest(args: argparse.Namespace) -> int:
+    engine = _engine(args)
+    bundle = engine.assemble(args.query, budget_tokens=args.budget)
+    compressed = load_student("heuristic").compress(bundle.render(), args.max_tokens)
+    report = {
+        "chunks": len(engine.chunks),
+        "bundle_chunks": len(bundle.chunks),
+        "bundle_tokens": bundle.used_tokens,
+        "compression": evaluate_compression(bundle.render(), compressed),
+    }
+    _print(report)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="ctxe",
+        description="Context Engine: one abstraction for memory, skills, sessions and docs.",
+        parents=[_common()],
+    )
+    parser.set_defaults(config=None, root=".", preset=None, home=None)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("init", parents=[_common()], help="write a context-engine.toml")
+    p.add_argument("--dir", default=".")
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(func=cmd_init)
+
+    p = sub.add_parser("sources", parents=[_common()], help="list configured sources")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_sources)
+
+    p = sub.add_parser("index", parents=[_common()], help="build the in-memory index (optionally persist)")
+    p.add_argument("--save")
+    p.set_defaults(func=cmd_index)
+
+    p = sub.add_parser("stats", parents=[_common()], help="index statistics")
+    p.set_defaults(func=cmd_stats)
+
+    p = sub.add_parser("search", parents=[_common()], help="ranked search across all context kinds")
+    p.add_argument("query")
+    p.add_argument("-k", "--limit", type=int, default=8)
+    p.add_argument("--kind", action="append", choices=[k.value for k in Kind])
+    p.add_argument("--scope")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_search)
+
+    p = sub.add_parser("pack", parents=[_common()], help="assemble a budgeted context pack")
+    p.add_argument("query")
+    p.add_argument("--budget", type=int)
+    p.add_argument("--kind", action="append", choices=[k.value for k in Kind])
+    p.add_argument("--scope")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--messages", action="store_true", help="emit OpenAI-style messages")
+    p.add_argument("--out")
+    p.set_defaults(func=cmd_pack)
+
+    p = sub.add_parser("compress", parents=[_common()], help="compress a pack with a student model")
+    p.add_argument("--query")
+    p.add_argument("--file")
+    p.add_argument("--budget", type=int)
+    p.add_argument("--max-tokens", type=int, default=400)
+    p.add_argument("--model", default="heuristic")
+    p.add_argument("--metrics", action="store_true")
+    p.add_argument("--out")
+    p.set_defaults(func=cmd_compress)
+
+    p = sub.add_parser("distill", parents=[_common()], help="export context-compression SFT data")
+    p.add_argument("--query", action="append")
+    p.add_argument("--queries-file")
+    p.add_argument("--out", required=True)
+    p.add_argument("--target-tokens", type=int, default=320)
+    p.add_argument("--budget", type=int)
+    p.add_argument("--limit", type=int, default=32)
+    p.add_argument("--teacher", default="heuristic")
+    p.set_defaults(func=cmd_distill)
+
+    p = sub.add_parser("eval", parents=[_common()], help="compression ratio + fact recall")
+    p.add_argument("--original", required=True)
+    p.add_argument("--compressed")
+    p.add_argument("--model", default="heuristic")
+    p.add_argument("--max-tokens", type=int, default=400)
+    p.set_defaults(func=cmd_eval)
+
+    p = sub.add_parser("train", parents=[_common()], help="LoRA SFT for the context small model")
+    p.add_argument("--dataset", required=True)
+    p.add_argument("--model", default="Qwen/Qwen2.5-0.5B-Instruct")
+    p.add_argument("--out", default="checkpoints/ctx-distiller")
+    p.add_argument("--epochs", type=float, default=3.0)
+    p.add_argument("--lr", type=float, default=2e-4)
+    p.add_argument("--max-seq-len", type=int, default=2048)
+    p.add_argument("--lora-r", type=int, default=16)
+    p.add_argument("--batch-size", type=int, default=1)
+    p.add_argument("--grad-accum", type=int, default=8)
+    p.add_argument("--cpu", action="store_true")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(func=cmd_train)
+
+    p = sub.add_parser("serve", parents=[_common()], help="HTTP/JSON interface")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8787)
+    p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("mcp", parents=[_common()], help="MCP stdio server")
+    p.set_defaults(func=cmd_mcp)
+
+    p = sub.add_parser("selftest", parents=[_common()], help="assemble + compress a demo query")
+    p.add_argument("query", nargs="?", default="context engine design")
+    p.add_argument("--budget", type=int, default=1200)
+    p.add_argument("--max-tokens", type=int, default=300)
+    p.set_defaults(func=cmd_selftest)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    return int(args.func(args) or 0)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

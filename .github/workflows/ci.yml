@@ -1,0 +1,27 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install
+        run: python -m pip install -e .
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: End-to-end demo
+        run: |
+          ctxe -c examples/context-engine.toml stats
+          ctxe -c examples/context-engine.toml distill --queries-file examples/queries.txt --out /tmp/ctx-sft.jsonl
+          ctxe train --dataset /tmp/ctx-sft.jsonl --dry-run
