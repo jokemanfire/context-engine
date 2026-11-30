@@ -367,4 +367,12 @@ class ContextEngine:
         payload = json.loads(p.read_text(encoding="utf-8"))
         self.chunks = [ContextChunk.from_dict(item) for item in payload.get("chunks", [])]
         self.indexed_at = payload.get("indexed_at")
+        # A loaded index has no trustworthy file signatures. Rebuild the source
+        # objects and let the next refresh re-scan every file instead of
+        # deleting chunks that it cannot match to a path.
+        self._sources = [build_source(spec) for spec in self.sources]
+        self._signature = {}
+        self._file_sources = {}
+        self._offsets = {c.provenance.path: 0 for c in self.chunks if c.provenance.path}
+        self._pipelines.clear()
         return self.chunks
