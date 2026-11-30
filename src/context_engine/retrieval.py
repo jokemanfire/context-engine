@@ -123,11 +123,22 @@ _CJK_STOP = {
 }
 
 
+def _cjk_terms(run: str) -> set[str]:
+    """Runs plus 2-4 char n-grams: no segmenter, but phrase-level matching works."""
+    terms = {run}
+    for size in (2, 3, 4):
+        for i in range(len(run) - size + 1):
+            terms.add(run[i : i + size])
+    return terms
+
+
 def extract_entities(text: str) -> set[str]:
-    """Identifiers, paths, quoted terms, versions -- the "things" in the text."""
+    """Identifiers, paths, quoted terms, versions, CJK terms."""
     found: set[str] = set()
-    for pattern in (_QUOTED, _PATH, _SNAKE, _CAMEL, _VERSION, _MCP, _CJK_RUN):
+    for pattern in (_QUOTED, _PATH, _SNAKE, _CAMEL, _VERSION, _MCP):
         found.update(m.group(1).strip().lower() for m in pattern.finditer(text))
+    for match in _CJK_RUN.finditer(text):
+        found.update(_cjk_terms(match.group(1)))
     return {e for e in found if len(e) >= 2 and e not in _CJK_STOP}
 
 
@@ -154,8 +165,11 @@ class EntityRetriever:
             ents = sorted(extract_entities(body))
             for ent in ents:
                 self.entities[ent][cid] = 1.0
-            for i, left in enumerate(ents):
-                for right in ents[i + 1 :]:
+            # The co-occurrence graph is quadratic: keep only the most specific
+            # (longest) terms per chunk so a long Chinese section cannot explode it.
+            graph_terms = sorted((e for e in ents if len(e) >= 4), key=len, reverse=True)[:12]
+            for i, left in enumerate(graph_terms):
+                for right in graph_terms[i + 1 :]:
                     self.graph[left][right] += 1
                     self.graph[right][left] += 1
 

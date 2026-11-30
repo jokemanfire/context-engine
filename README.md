@@ -289,7 +289,7 @@ src/context_engine/
   distill/         # dataset / compress / train / evaluate / integrity
   interfaces/      # cli / http / mcp
 examples/          # demo 语料 + 配置
-tests/             # 44 个单元与端到端测试
+tests/             # 45 个单元与端到端测试
 docs/              # 架构、蒸馏、社区提案
 ```
 
@@ -303,7 +303,7 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 
 覆盖：IR 往返、分块、四类 source、排序、去重、预算、截断、持久化、HTTP、MCP 全链路、蒸馏数据、压缩指标；
 以及技能原子性、工具/资源解析与可用工具过滤、`ProtectionError`、`allow-overflow`、代码块保留与
-`verify_preservation` 零丢失校验。检索契约、实体关联、融合排序与插件加载。共 44 个测试。
+`verify_preservation` 零丢失校验。检索契约、实体关联、融合排序与插件加载。共 45 个测试。
 
 ## 现状与边界
 

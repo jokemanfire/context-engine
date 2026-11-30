@@ -42,7 +42,7 @@ Policy — kind prior, recency, priority, token budget — stays in `Ranker` and
 | name | signal | strength | weakness |
 |---|---|---|---|
 | `bm25` | token overlap, CJK unigrams+bigrams | exact terms, names, paths | no paraphrase |
-| `entity` | regex entities + co-occurrence graph, one-hop expansion | identifiers, files, versions, CJK terms; explains association | no typed relations, regex recall |
+| `entity` | regex identifiers/paths/versions + CJK runs and 2-4 char n-grams + co-occurrence graph, one-hop expansion | exact identifiers, files, Chinese phrases; explains association | no typed relations, no alias resolution |
 | `hash-vector` | char-3gram hashing + cosine | offline semantic-ish fuzzy match | not a real embedding; no word semantics |
 
 `entity` is the answer to "BM25/vector can't do entity-level association": it

@@ -36,7 +36,7 @@ ctxe train --dataset data/ctx-sft.jsonl --dry-run
 
 ## Status
 
-44 tests, no runtime dependencies, no trained weights included.
+45 tests, no runtime dependencies, no trained weights included.
 Retrieval is pluggable (BM25 / entity graph / vector baseline / `module:Class`
 plugins) with explainable weighted or RRF fusion.
 Strict content (skills, rules, facts, code fences) is `fidelity=exact`: assembled
