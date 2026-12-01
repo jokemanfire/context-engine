@@ -8,7 +8,7 @@ import sys
 import threading
 from pathlib import Path
 
-from ..config import Config, default_config, load_config, openclaw_preset
+from ..config import Config, default_config, dsh_preset, load_config, openclaw_preset
 from ..distill.compress import load_student
 from ..distill.dataset import auto_queries, build_records, write_jsonl
 from ..distill.evaluate import evaluate_compression
@@ -26,8 +26,8 @@ def _common() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("-c", "--config", default=argparse.SUPPRESS, help="path to context-engine.toml")
     parser.add_argument("--root", default=argparse.SUPPRESS, help="directory used for config discovery")
-    parser.add_argument("--preset", default=argparse.SUPPRESS, choices=["openclaw", "default"])
-    parser.add_argument("--home", default=argparse.SUPPRESS, help="workspace root for --preset openclaw")
+    parser.add_argument("--preset", default=argparse.SUPPRESS, choices=["openclaw", "dsh", "default"])
+    parser.add_argument("--home", default=argparse.SUPPRESS, help="workspace root for --preset openclaw; DSH deployment root for --preset dsh")
     return parser
 
 
@@ -35,6 +35,8 @@ def _engine(args: argparse.Namespace) -> ContextEngine:
     preset = getattr(args, "preset", None)
     if preset == "openclaw":
         cfg = openclaw_preset(getattr(args, "home", None))
+    elif preset == "dsh":
+        cfg = dsh_preset(getattr(args, "home", None))
     elif preset == "default":
         cfg = default_config(getattr(args, "root", "."))
     else:
@@ -55,7 +57,13 @@ def cmd_init(args: argparse.Namespace) -> int:
     if target.exists() and not args.force:
         print(f"refusing to overwrite {target}; pass --force", file=sys.stderr)
         return 2
-    cfg = openclaw_preset(getattr(args, "home", None)) if getattr(args, "preset", None) == "openclaw" else default_config(out_dir)
+    cfg = (
+        openclaw_preset(getattr(args, "home", None))
+        if getattr(args, "preset", None) == "openclaw"
+        else dsh_preset(getattr(args, "home", None))
+        if getattr(args, "preset", None) == "dsh"
+        else default_config(out_dir)
+    )
     target.write_text(cfg.to_toml(), encoding="utf-8")
     print(target)
     return 0
