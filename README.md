@@ -398,6 +398,9 @@ ctxe -c context-engine.toml pack "上次部署失败怎么排查" --budget 1200
 动手前先要一个带出处的上下文包，而不是自己 grep 历史。两种接法互不冲突：preset 负责「把 DSH 的资产
 索引进来」，MCP 负责「让 DSH 的 agent 按需取」。
 
+可运行的例子（DSH 的 manager 行 + 一次真实 initialize/tools/list/tools/call 记录）：
+[`examples/dsh-mcp/`](examples/dsh-mcp/)。
+
 不在范围内：改 DSH 的装配/压缩逻辑、双向写回、把 DSH 的 context 插件搬进本仓库。本仓库只做
 一种中间表示和一次装配，DSH 仍是它自己的运行时。
 

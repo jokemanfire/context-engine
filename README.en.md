@@ -79,3 +79,5 @@ MCP server lets an agent ask for a cited pack on demand. Out of scope: changing
 DSH's assembly or compaction, write-back, or importing its context plugins —
 this repository keeps one intermediate representation and one assembler.
 
+A runnable example (the DSH manager row plus one real initialize/tools/list/tools/call
+session) lives in [`examples/dsh-mcp/`](examples/dsh-mcp/).
