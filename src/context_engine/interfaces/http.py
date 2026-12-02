@@ -75,11 +75,25 @@ class ContextAPI:
         engine: ContextEngine,
         token: str | None = None,
         allow_origin: str | None = None,
+        max_concurrent: int | None = None,
     ):
         self.engine = engine
         self.lock = threading.Lock()
         self.token = token or None
         self.allow_origin = allow_origin or None
+        # Assembly and compression are CPU-bound; bound how many run at once so
+        # a burst of clients queues as 429 instead of starving the process.
+        self.slots = (
+            threading.BoundedSemaphore(max(1, int(max_concurrent))) if max_concurrent else None
+        )
+        self.max_concurrent = int(max_concurrent) if max_concurrent else None
+
+    def _busy(self) -> tuple[int, dict]:
+        return 429, {
+            "error": "too many concurrent requests",
+            "type": "TooManyRequests",
+            "max_concurrent": self.max_concurrent,
+        }
 
     # -- auth -------------------------------------------------------------
     def authorize(self, path: str, headers) -> bool:
@@ -126,42 +140,21 @@ class ContextAPI:
             )
             return 200, {"query": q, "hits": [h.to_dict() for h in hits]}
         if path == "/v1/assemble":
-            q = str(body.get("query") or "")
-            bundle = self.engine.assemble(
-                q,
-                budget_tokens=(
-                    _int(body, "budget", "budget_tokens", default=800, minimum=1, maximum=1_000_000)
-                    if (body.get("budget") is not None or body.get("budget_tokens") is not None)
-                    else None
-                ),
-                kinds=body.get("kinds") or body.get("kind"),
-                scope=body.get("scope"),
-                available_tools=body.get("available_tools"),
-                strategies=body.get("strategies"),
-            )
-            fmt = body.get("format", "text")
-            if fmt == "json":
-                return 200, bundle.to_dict()
-            if fmt == "messages":
-                return 200, {"messages": bundle.to_messages(), "used_tokens": bundle.used_tokens}
-            return 200, {
-                "text": bundle.render(),
-                "used_tokens": bundle.used_tokens,
-                "budget_tokens": bundle.budget_tokens,
-                "chunks": len(bundle.chunks),
-            }
+            if self.slots is not None and not self.slots.acquire(blocking=False):
+                return self._busy()
+            try:
+                return self._assemble(body)
+            finally:
+                if self.slots is not None:
+                    self.slots.release()
         if path == "/v1/compress":
-            text = body.get("text")
-            if not text:
-                text = self.engine.assemble(
-                    str(body.get("query", "")),
-                    budget_tokens=body.get("budget"),
-                    available_tools=body.get("available_tools"),
-                ).render()
-            student = load_student(str(body.get("model", "heuristic")))
-            max_tokens = _int(body, "max_tokens", default=400, minimum=1, maximum=1_000_000)
-            compressed = student.compress(str(text), max_tokens)
-            return 200, {"text": compressed, "metrics": evaluate_compression(str(text), compressed)}
+            if self.slots is not None and not self.slots.acquire(blocking=False):
+                return self._busy()
+            try:
+                return self._compress(body)
+            finally:
+                if self.slots is not None:
+                    self.slots.release()
         if path == "/v1/distill/dataset":
             limit = _int(body, "limit", default=32, minimum=1, maximum=10_000)
             queries = body.get("queries") or auto_queries(self.engine, limit)
@@ -185,6 +178,47 @@ class ContextAPI:
         return 404, {"error": "not found", "path": path}
 
 
+    # -- CPU-bound handlers ----------------------------------------------
+    def _assemble(self, body: dict) -> tuple[int, dict]:
+        q = str(body.get("query") or "")
+        bundle = self.engine.assemble(
+            q,
+            budget_tokens=(
+                _int(body, "budget", "budget_tokens", default=800, minimum=1, maximum=1_000_000)
+                if (body.get("budget") is not None or body.get("budget_tokens") is not None)
+                else None
+            ),
+            kinds=body.get("kinds") or body.get("kind"),
+            scope=body.get("scope"),
+            available_tools=body.get("available_tools"),
+            strategies=body.get("strategies"),
+        )
+        fmt = body.get("format", "text")
+        if fmt == "json":
+            return 200, bundle.to_dict()
+        if fmt == "messages":
+            return 200, {"messages": bundle.to_messages(), "used_tokens": bundle.used_tokens}
+        return 200, {
+            "text": bundle.render(),
+            "used_tokens": bundle.used_tokens,
+            "budget_tokens": bundle.budget_tokens,
+            "chunks": len(bundle.chunks),
+        }
+
+    def _compress(self, body: dict) -> tuple[int, dict]:
+        text = body.get("text")
+        if not text:
+            text = self.engine.assemble(
+                str(body.get("query", "")),
+                budget_tokens=body.get("budget"),
+                available_tools=body.get("available_tools"),
+            ).render()
+        student = load_student(str(body.get("model", "heuristic")))
+        max_tokens = _int(body, "max_tokens", default=400, minimum=1, maximum=1_000_000)
+        compressed = student.compress(str(text), max_tokens)
+        return 200, {"text": compressed, "metrics": evaluate_compression(str(text), compressed)}
+
+
 def make_handler(api: ContextAPI, access_log: bool = False):
     class Handler(BaseHTTPRequestHandler):
         server_version = "ContextEngine/0.1"
@@ -197,6 +231,8 @@ def make_handler(api: ContextAPI, access_log: bool = False):
             self.send_header("Content-Length", str(len(data)))
             if api.allow_origin is not None:
                 self.send_header("Access-Control-Allow-Origin", api.allow_origin)
+            if status == 429:
+                self.send_header("Retry-After", "1")
             self.end_headers()
             self.wfile.write(data)
 
@@ -291,8 +327,14 @@ def make_server(
     token: str | None = None,
     allow_origin: str | None = None,
     access_log: bool = False,
+    max_concurrent: int | None = None,
 ) -> ThreadingHTTPServer:
-    api = ContextAPI(engine, token=token, allow_origin=allow_origin)
+    api = ContextAPI(
+        engine,
+        token=token,
+        allow_origin=allow_origin,
+        max_concurrent=max_concurrent,
+    )
     return ThreadingHTTPServer((host, port), make_handler(api, access_log=access_log))
 
 
@@ -307,8 +349,10 @@ def serve(
     token: str | None = None,
     allow_origin: str | None = None,
     access_log: bool = False,
+    max_concurrent: int | None = None,
 ) -> None:
     token = token or os.environ.get("CTXE_TOKEN") or None
+    max_concurrent = max_concurrent or max(1, os.cpu_count() or 1)
     engine.ensure_index()
     server = make_server(
         engine,
@@ -317,11 +361,12 @@ def serve(
         token=token,
         allow_origin=allow_origin,
         access_log=access_log,
+        max_concurrent=max_concurrent,
     )
     auth = "bearer token required" if token else "no auth (open)"
     print(
         f"context-engine http listening on http://{host}:{port} "
-        f"({len(engine.chunks)} chunks, {auth})",
+        f"({len(engine.chunks)} chunks, {auth}, max {max_concurrent} concurrent)",
         flush=True,
     )
     if token is None and not _is_loopback(host):

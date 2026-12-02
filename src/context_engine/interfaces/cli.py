@@ -277,6 +277,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         token=getattr(args, "token", None),
         allow_origin=getattr(args, "allow_origin", None),
         access_log=bool(getattr(args, "access_log", False)),
+        max_concurrent=getattr(args, "max_concurrent", None),
     )
     return 0
 
@@ -415,6 +416,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="send Access-Control-Allow-Origin for this origin (off by default)",
     )
     p.add_argument("--access-log", action="store_true", help="log one line per request to stderr")
+    p.add_argument(
+        "--max-concurrent",
+        type=int,
+        default=None,
+        help="bound concurrent assemble/compress calls (default: CPU count); extra requests get 429",
+    )
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("mcp", parents=[_common()], help="MCP stdio server")

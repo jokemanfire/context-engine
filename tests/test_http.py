@@ -135,5 +135,75 @@ class CorsOriginTest(unittest.TestCase):
                 server.server_close()
 
 
+class ConcurrencyLimitTest(unittest.TestCase):
+    def test_second_assemble_gets_429_while_the_slot_is_taken(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docs = Path(tmp) / "docs"
+            docs.mkdir()
+            (docs / "a.md").write_text("# a\n\nb\n", encoding="utf-8")
+            engine = ContextEngine.from_config(
+                Config(name="limit", sources=[SourceSpec(type="files", path=str(docs))])
+            )
+            engine.index()
+            server = make_server(engine, host="127.0.0.1", port=0, max_concurrent=1)
+            port = server.server_address[1]
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+
+            started = threading.Event()
+            release = threading.Event()
+            original = engine.assemble
+
+            def slow_assemble(*args, **kwargs):
+                started.set()
+                release.wait(5)
+                return original(*args, **kwargs)
+
+            engine.assemble = slow_assemble  # type: ignore[method-assign]
+            statuses: list[int] = []
+
+            def first_request() -> None:
+                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                body = json.dumps({"query": "a", "budget": 200}).encode("utf-8")
+                connection.request(
+                    "POST",
+                    "/v1/assemble",
+                    body=body,
+                    headers={"Content-Type": "application/json"},
+                )
+                response = connection.getresponse()
+                statuses.append(response.status)
+                response.read()
+                connection.close()
+
+            try:
+                thread = threading.Thread(target=first_request)
+                thread.start()
+                self.assertTrue(started.wait(5), "the first request should occupy the slot")
+
+                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                body = json.dumps({"query": "a", "budget": 200}).encode("utf-8")
+                connection.request(
+                    "POST",
+                    "/v1/assemble",
+                    body=body,
+                    headers={"Content-Type": "application/json"},
+                )
+                response = connection.getresponse()
+                payload = json.loads(response.read().decode("utf-8"))
+                headers = dict(response.getheaders())
+                connection.close()
+                self.assertEqual(response.status, 429)
+                self.assertEqual(payload["type"], "TooManyRequests")
+                self.assertEqual(headers.get("Retry-After"), "1")
+
+                release.set()
+                thread.join(10)
+                self.assertEqual(statuses, [200])
+            finally:
+                release.set()
+                server.shutdown()
+                server.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()
