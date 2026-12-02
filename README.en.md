@@ -119,3 +119,19 @@ fingerprint and falls back to a full scan that rewrites the cache. A corrupt,
 read-only or unwritable cache falls back silently: it is an optimization, never
 a correctness dependency. After an incremental refresh (`serve --watch`,
 `/v1/reindex`) the new state is written back for the next process.
+
+### Publish as a DSH plugin
+
+`dsh-plugin/` is a publishable **DSH bundle**: its `cordis.patch.yml` inserts a
+`@deepseek-ai/dsh-mcp-manager/server` row, so DSH agents get the engine through
+MCP (`context_search`, `context_assemble`, `context_compress`, `context_stats`).
+
+```bash
+pip install context-engine
+cd dsh-plugin && npm publish --access public
+dsh plugin --profile web add dsh-plugin-context-engine
+```
+
+A local checkout installs with `dsh plugin --profile web add
+link:/path/to/context-engine/dsh-plugin`. `CTXE_BIN` and `CTXE_CONFIG` choose the
+executable and config file; see [`dsh-plugin/README.md`](dsh-plugin/README.md).

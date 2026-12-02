@@ -1,0 +1,48 @@
+{
+  "name": "dsh-plugin-context-engine",
+  "version": "0.1.0",
+  "description": "Context Engine for DeepSeek Harness: one assembler over memory, skills, sessions and docs, exposed to DSH agents as MCP tools.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "bin": {
+    "dsh-context-engine-mcp": "bin/dsh-context-engine-mcp.mjs"
+  },
+  "files": [
+    "bin/dsh-context-engine-mcp.mjs",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-mcp-manager": "*"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-mcp-manager": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jokemanfire/context-engine.git",
+    "directory": "dsh-plugin"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "mcp",
+    "context",
+    "memory",
+    "skills",
+    "rag"
+  ]
+}

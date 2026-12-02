@@ -1,0 +1,12 @@
+# Mounts the Context Engine MCP server beside the MCP manager row.
+# `insert` adds the row without restating the profile's other servers.
+- insert:
+    - id: mcp-server-context-engine
+      name: '@deepseek-ai/dsh-mcp-manager/server'
+      config:
+        serverName: context-engine
+        transport: stdio
+        command: npx
+        args: ['--yes', 'dsh-plugin-context-engine']
+        env:
+          CTXE_CONFIG: 'context-engine.toml'
