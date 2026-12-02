@@ -379,6 +379,23 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 `verify_preservation` 零丢失校验。检索契约、实体关联、融合排序与插件加载。增量刷新：追加/修改/删除、
 自动刷新节流、行级 append-only。共 80 个测试。
 
+
+### 作为 DSH 插件发布
+
+`dsh-plugin/` 是一个可发布的 **DSH bundle**：用 `cordis.patch.yml` 往 profile 里插入一行
+`@deepseek-ai/dsh-mcp-manager/server`，DSH 的 agent 就能通过 MCP 用上 `context_search` /
+`context_assemble` / `context_compress` / `context_stats`。
+
+```bash
+pip install context-engine                     # 引擎本体
+cd dsh-plugin && npm publish --access public   # 发布插件包
+dsh plugin --profile web add dsh-plugin-context-engine
+```
+
+本地检出也可以直接 `dsh plugin --profile web add link:/path/to/context-engine/dsh-plugin`。
+`CTXE_BIN` / `CTXE_CONFIG` 控制启动器用哪个可执行文件和配置；详见
+[`dsh-plugin/README.md`](dsh-plugin/README.md)。
+
 ## 现状与边界
 
 - token 估算是启发式（1 CJK ≈ 1 token，4 其它字符 ≈ 1 token），可通过 `set_tokenizer()` 换成 tiktoken / 厂商 tokenizer。
