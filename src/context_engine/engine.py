@@ -46,6 +46,7 @@ class ContextEngine:
         # never a correctness dependency.
         self.cache_path: str | None = getattr(self.config, "cache_path", None)
         self._cache_lock = threading.Lock()
+        self._index_lock = threading.Lock()
         self._file_sources: dict[str, object] = {}
         self._offsets: dict[str, int] = {}
         self._last_refresh = 0.0
@@ -247,8 +248,12 @@ class ContextEngine:
         }
 
     def ensure_index(self) -> list[ContextChunk]:
-        if not self.chunks:
-            self.index()
+        if self.chunks:
+            return self.chunks
+        # Two first requests may race here; only one may scan the sources.
+        with self._index_lock:
+            if not self.chunks:
+                self.index()
         return self.chunks
 
     # -- retrieval plugins ------------------------------------------------
