@@ -28,6 +28,11 @@ def _common() -> argparse.ArgumentParser:
     parser.add_argument("--root", default=argparse.SUPPRESS, help="directory used for config discovery")
     parser.add_argument("--preset", default=argparse.SUPPRESS, choices=["openclaw", "dsh", "default"])
     parser.add_argument("--home", default=argparse.SUPPRESS, help="workspace root for --preset openclaw; DSH deployment root for --preset dsh")
+    parser.add_argument(
+        "--cache",
+        default=argparse.SUPPRESS,
+        help="SQLite cache file for the chunk index (default: none; also [engine] cache_path)",
+    )
     return parser
 
 
@@ -41,6 +46,9 @@ def _engine(args: argparse.Namespace) -> ContextEngine:
         cfg = default_config(getattr(args, "root", "."))
     else:
         cfg = load_config(getattr(args, "config", None), root=getattr(args, "root", "."))
+    cache = getattr(args, "cache", None)
+    if cache:
+        cfg.engine.cache_path = str(cache)
     engine = ContextEngine.from_config(cfg)
     engine.index()
     return engine
