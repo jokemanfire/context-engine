@@ -124,6 +124,21 @@ curl -s localhost:8787/v1/assemble -H 'content-type: application/json' \
 
 `/v1/search`、`/v1/assemble`、`/v1/compress`、`/v1/distill/dataset`、`/v1/stats`、`/v1/reindex`。
 
+#### 生产部署
+
+默认监听 `127.0.0.1`，没有鉴权。对外开放时**必须**带 token：
+
+```bash
+export CTXE_TOKEN=$(openssl rand -hex 32)     # 也可以 --token 直接传
+ctxe serve --host 0.0.0.0 --port 8787 --token "$CTXE_TOKEN"
+```
+
+- 除 `/healthz`、`/v1/health` 外，所有路由要求 `Authorization: Bearer <token>`，比较用常量时间；未带或错误返回 `401` + `WWW-Authenticate`。
+- CORS 默认关闭；要给浏览器控制台用时显式 `--allow-origin https://console.example`（同时放行 `OPTIONS` 预检）。
+- 请求体上限 2 MB（超出 `413`，不读入内存）；非法 JSON、`limit` 之类字段类型/范围不对给 `400`；已知路径用错方法给 `405`；未知路径 `404`。
+- `--access-log` 每条请求打一行到 stderr（`<addr> <method> <path> <status>`）。
+- 非回环地址且没配 token 时，启动会打印一条 WARNING。
+
 ### MCP
 
 ```json
@@ -345,7 +360,7 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 覆盖：IR 往返、分块、四类 source、排序、去重、预算、截断、持久化、HTTP、MCP 全链路、蒸馏数据、压缩指标；
 以及技能原子性、工具/资源解析与可用工具过滤、`ProtectionError`、`allow-overflow`、代码块保留与
 `verify_preservation` 零丢失校验。检索契约、实体关联、融合排序与插件加载。增量刷新：追加/修改/删除、
-自动刷新节流、行级 append-only。共 59 个测试。
+自动刷新节流、行级 append-only。共 67 个测试。
 
 ## 现状与边界
 
