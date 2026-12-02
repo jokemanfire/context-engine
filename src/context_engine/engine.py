@@ -32,7 +32,10 @@ class ContextEngine:
         self.config = config or EngineConfig()
         self.ranker = Ranker(self.config.kind_weights, self.config.mix, self.config.half_life_days)
         self.factories = build_factories(self.config.retrieval.plugins)
-        self._pipelines: dict[tuple[str, ...], object] = {}
+        self._pipelines: dict[tuple[tuple[str, ...], int], object] = {}
+        # Bumped by every publish so a pipeline built against an older chunk
+        # list is never served to a later search.
+        self._version = 0
         self._sources: list = []
         self._signature: dict[str, tuple[float, int]] = {}
         self._file_sources: dict[str, object] = {}
@@ -58,6 +61,7 @@ class ContextEngine:
                 chunks.append(chunk)
         chunks.sort(key=lambda c: (c.kind.value, c.title))
         self.chunks = chunks
+        self._version += 1
         self.indexed_at = time.time()
         self._signature = self._compute_signature()
         self._offsets = {path: sig[1] for path, sig in self._signature.items()}
@@ -137,6 +141,7 @@ class ContextEngine:
             merged.append(chunk)
         merged.sort(key=lambda c: (c.kind.value, c.title))
         self.chunks = merged
+        self._version += 1
         self._signature = new_signature
         self.indexed_at = time.time()
         self._pipelines.clear()
@@ -164,9 +169,12 @@ class ContextEngine:
     def available_retrievers(self) -> list[str]:
         return sorted(self.factories)
 
-    def _pipeline(self, strategies: Sequence[str] | None = None):
+    def _pipeline(self, strategies: Sequence[str] | None = None, chunks=None):
         names = tuple(strategies or self.config.retrieval.strategies or ["bm25"])
-        cached = self._pipelines.get(names)
+        version = self._version
+        source = self.chunks if chunks is None else chunks
+        key = (names, version)
+        cached = self._pipelines.get(key)
         if cached is not None:
             return cached
         cfg = RetrievalConfig(
@@ -177,8 +185,11 @@ class ContextEngine:
             rrf_k=self.config.retrieval.rrf_k,
         )
         pipeline = build_pipeline(cfg, self.factories)
-        pipeline.index(self.chunks)
-        self._pipelines[names] = pipeline
+        pipeline.index(source)
+        # A refresh during the build invalidated this view: answer the caller,
+        # but do not cache it for a later search that sees the newer chunks.
+        if self._version == version:
+            self._pipelines[key] = pipeline
         return pipeline
 
     def stats(self) -> dict:
@@ -218,16 +229,19 @@ class ContextEngine:
         if self.config.auto_refresh:
             self.refresh()
         wanted = _as_kinds(kinds)
+        # One snapshot for the pool and the pipeline: a concurrent refresh must
+        # not pair an old pool with an index of the new chunk list.
+        chunks = self.chunks
         pool = [
             c
-            for c in self.chunks
+            for c in chunks
             if (wanted is None or c.kind.value in wanted) and (scope is None or c.scope == scope)
         ]
         if not pool:
             return []
         hits: list[RetrievalHit] = []
         if query.strip():
-            hits = self._pipeline(strategies).search(query, limit=len(pool))
+            hits = self._pipeline(strategies, chunks).search(query, limit=len(pool))
         relevance = {hit.chunk_id: hit.score for hit in hits}
         ranked = self.ranker.score(query, pool, relevance=relevance)
         explanations = {hit.chunk_id: {"strategy": hit.strategy, **hit.explain} for hit in hits}
