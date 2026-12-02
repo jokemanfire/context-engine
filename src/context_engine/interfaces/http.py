@@ -21,6 +21,7 @@ import os
 import signal
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -43,6 +44,7 @@ ROUTES: dict[str, frozenset[str]] = {
     "/v1/assemble": frozenset({"POST"}),
     "/v1/compress": frozenset({"POST"}),
     "/v1/reindex": frozenset({"POST"}),
+    "/metrics": frozenset({"GET"}),
     "/v1/distill/dataset": frozenset({"POST"}),
 }
 
@@ -90,6 +92,52 @@ class ContextAPI:
         )
         self.max_concurrent = int(max_concurrent) if max_concurrent else None
         self.max_body = int(max_body)
+        # Counters for /metrics. Cheap enough to update on every request.
+        self._metrics_lock = threading.Lock()
+        self._requests = 0
+        self._status_counts: dict[int, int] = {}
+        self._duration_sum = 0.0
+        self._inflight = 0
+
+    def enter(self) -> None:
+        with self._metrics_lock:
+            self._inflight += 1
+
+    def leave(self, status: int, seconds: float) -> None:
+        with self._metrics_lock:
+            self._inflight = max(0, self._inflight - 1)
+            self._requests += 1
+            self._status_counts[status] = self._status_counts.get(status, 0) + 1
+            self._duration_sum += max(0.0, seconds)
+
+    def metrics_text(self) -> str:
+        with self._metrics_lock:
+            requests = self._requests
+            status_counts = dict(self._status_counts)
+            duration_sum = self._duration_sum
+            inflight = self._inflight
+        lines = [
+            "# TYPE ctxe_chunks gauge",
+            f"ctxe_chunks {len(self.engine.chunks)}",
+            "# TYPE ctxe_requests_total counter",
+            f"ctxe_requests_total {requests}",
+            "# TYPE ctxe_responses_total counter",
+        ]
+        lines.extend(
+            f'ctxe_responses_total{{status="{status}"}} {count}'
+            for status, count in sorted(status_counts.items())
+        )
+        lines.extend(
+            [
+                "# TYPE ctxe_request_duration_seconds_sum counter",
+                f"ctxe_request_duration_seconds_sum {duration_sum:.6f}",
+                "# TYPE ctxe_request_duration_seconds_count counter",
+                f"ctxe_request_duration_seconds_count {requests}",
+                "# TYPE ctxe_inflight gauge",
+                f"ctxe_inflight {inflight}",
+            ]
+        )
+        return "\n".join(lines) + "\n"
 
     def _busy(self) -> tuple[int, dict]:
         return 429, {
@@ -116,6 +164,8 @@ class ContextAPI:
             return 405, {"error": "method not allowed", "path": path, "allowed": sorted(allowed)}
         if path in ("/healthz", "/v1/health"):
             return 200, {"status": "ok", "chunks": len(self.engine.chunks)}
+        if path == "/metrics":
+            return 200, {"text": self.metrics_text()}
         if path == "/v1/stats":
             return 200, self.engine.stats()
         if path == "/v1/retrievers":
@@ -243,6 +293,16 @@ def make_handler(api: ContextAPI, access_log: bool = False):
             self.end_headers()
             self.wfile.write(data)
 
+        def _send_text(self, text: str) -> None:
+            data = text.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            if api.allow_origin is not None:
+                self.send_header("Access-Control-Allow-Origin", api.allow_origin)
+            self.end_headers()
+            self.wfile.write(data)
+
         def _body(self) -> dict:
             length = int(self.headers.get("Content-Length") or 0)
             if length > api.max_body:
@@ -294,9 +354,21 @@ def make_handler(api: ContextAPI, access_log: bool = False):
         def _handle(self, method: str) -> None:
             parsed = urlparse(self.path)
             query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+            api.enter()
+            started = time.perf_counter()
+            status = 500
+            try:
+                self._dispatch(method, parsed, query)
+                status = self._last_status
+            finally:
+                api.leave(status, time.perf_counter() - started)
+
+        def _dispatch(self, method: str, parsed, query: dict) -> None:
+            self._last_status = 500
             if not self._authorized(parsed.path):
                 self._reject_unauthenticated()
                 self._log(401, method, parsed.path)
+                self._last_status = 401
                 return
             try:
                 body = self._body() if method == "POST" else {}
@@ -309,7 +381,11 @@ def make_handler(api: ContextAPI, access_log: bool = False):
                 status, payload = 409, {"error": str(exc), "type": "ProtectionError"}
             except Exception as exc:  # pragma: no cover - defensive
                 status, payload = 500, {"error": str(exc)}
-            self._send(status, payload)
+            if parsed.path == "/metrics" and status == 200:
+                self._send_text(str(payload.get("text", "")))
+            else:
+                self._send(status, payload)
+            self._last_status = status
             self._log(status, method, parsed.path)
 
         def _log(self, status: int, method: str, path: str) -> None:

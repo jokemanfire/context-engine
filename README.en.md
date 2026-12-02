@@ -36,7 +36,7 @@ ctxe train --dataset data/ctx-sft.jsonl --dry-run
 
 ## Status
 
-79 tests, no runtime dependencies, no trained weights included.
+80 tests, no runtime dependencies, no trained weights included.
 Session transcripts support two granularities: `window` (default, N turns per
 chunk) and `line` (one chunk per JSONL line, append-only with stable ids).
 They are indexed incrementally: file `(mtime, size)` signatures,
@@ -96,7 +96,9 @@ Every route except `/healthz` and `/v1/health` then requires
 `Authorization: Bearer <token>` (constant-time comparison), otherwise `401`
 with `WWW-Authenticate`. CORS is off unless `--allow-origin` names one origin,
 which also answers `OPTIONS` preflight. Bodies over 2 MB (or the `--max-body` value) get `413` without being read; malformed JSON or out-of-range fields get `400`; a known route with
-the wrong method gets `405`; unknown paths get `404`. `--access-log` writes one line per request to stderr, idle connections time out
+the wrong method gets `405`; unknown paths get `404`. `/metrics` serves Prometheus text (`ctxe_chunks`, `ctxe_requests_total`,
+`ctxe_responses_total{status=...}`, duration sum/count, `ctxe_inflight`).
+`--access-log` writes one line per request to stderr, idle connections time out
 after 30 seconds, `SIGTERM`/`SIGINT` drain the server, and binding a non-loopback address without a token
 prints a startup warning.
 

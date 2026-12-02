@@ -122,7 +122,7 @@ curl -s localhost:8787/v1/assemble -H 'content-type: application/json' \
   -d '{"query":"预算如何控制","budget":600}' | jq -r .text
 ```
 
-`/v1/search`、`/v1/assemble`、`/v1/compress`、`/v1/distill/dataset`、`/v1/stats`、`/v1/reindex`。
+`/v1/search`、`/v1/assemble`、`/v1/compress`、`/v1/distill/dataset`、`/v1/stats`、`/v1/reindex`、`/metrics`。
 
 #### 生产部署
 
@@ -137,6 +137,7 @@ ctxe serve --host 0.0.0.0 --port 8787 --token "$CTXE_TOKEN"
 - CORS 默认关闭；要给浏览器控制台用时显式 `--allow-origin https://console.example`（同时放行 `OPTIONS` 预检）。
 - 请求体上限默认 2 MB，可用 `--max-body` 调整（超出 `413`，不读入内存）；非法 JSON、`limit` 之类字段类型/范围不对给 `400`；已知路径用错方法给 `405`；未知路径 `404`。
 - `--access-log` 每条请求打一行到 stderr（`<addr> <method> <path> <status>`）。
+- **`/metrics`** 输出 Prometheus 文本格式：`ctxe_chunks`、`ctxe_requests_total`、`ctxe_responses_total{status=...}`、`ctxe_request_duration_seconds_sum/count`、`ctxe_inflight`（和其余路由一样要 token）。
 - 连接空闲 30 秒自动断开（HTTP/1.1 keep-alive + 超时），不会被慢连接占住线程；收到 `SIGTERM`/`SIGINT` 会停止接收新请求并等待处理完再退出。
 - 非回环地址且没配 token 时，启动会打印一条 WARNING。
 
@@ -376,7 +377,7 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 覆盖：IR 往返、分块、四类 source、排序、去重、预算、截断、持久化、HTTP、MCP 全链路、蒸馏数据、压缩指标；
 以及技能原子性、工具/资源解析与可用工具过滤、`ProtectionError`、`allow-overflow`、代码块保留与
 `verify_preservation` 零丢失校验。检索契约、实体关联、融合排序与插件加载。增量刷新：追加/修改/删除、
-自动刷新节流、行级 append-only。共 79 个测试。
+自动刷新节流、行级 append-only。共 80 个测试。
 
 ## 现状与边界
 

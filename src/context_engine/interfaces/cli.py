@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .. import __version__
+
 import argparse
 import json
 import sys
@@ -26,6 +28,7 @@ def _common() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("-c", "--config", default=argparse.SUPPRESS, help="path to context-engine.toml")
     parser.add_argument("--root", default=argparse.SUPPRESS, help="directory used for config discovery")
+    parser.add_argument("--version", action="version", version=f"ctxe {__version__}")
     parser.add_argument("--preset", default=argparse.SUPPRESS, choices=["openclaw", "dsh", "default"])
     parser.add_argument("--home", default=argparse.SUPPRESS, help="workspace root for --preset openclaw; DSH deployment root for --preset dsh")
     parser.add_argument(
@@ -453,7 +456,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return int(args.func(args) or 0)
+    try:
+        return int(args.func(args) or 0)
+    except FileNotFoundError as exc:
+        print(f"ctxe: no such file: {exc.filename}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError) as exc:
+        print(f"ctxe: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

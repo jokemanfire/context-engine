@@ -99,6 +99,39 @@ class McpLineLimitTest(unittest.TestCase):
             self.assertIn("result", replies[1])
 
 
+class MetricsTest(unittest.TestCase):
+    def test_metrics_counts_requests_and_exposes_chunks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server = make_server(engine_for(tmp), host="127.0.0.1", port=0, token="t")
+            port = server.server_address[1]
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+
+            def call(method: str, path: str, token: str | None = None):
+                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                headers = {"Authorization": f"Bearer {token}"} if token else {}
+                connection.request(method, path, headers=headers)
+                response = connection.getresponse()
+                body = response.read().decode("utf-8")
+                connection.close()
+                return response.status, body
+
+            try:
+                self.assertEqual(call("GET", "/healthz")[0], 200)
+                self.assertEqual(call("GET", "/v1/stats", token="t")[0], 200)
+                self.assertEqual(call("GET", "/v1/stats")[0], 401)
+
+                status, body = call("GET", "/metrics", token="t")
+                self.assertEqual(status, 200)
+                self.assertIn("ctxe_chunks 1", body)
+                self.assertIn("ctxe_requests_total 3", body)
+                self.assertIn('ctxe_responses_total{status="401"} 1', body)
+                # The metrics request itself is still in flight while it renders.
+                self.assertIn("ctxe_inflight 1", body)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+
 class ServeLifecycleTest(unittest.TestCase):
     def test_sigterm_drains_the_server(self):
         import signal
