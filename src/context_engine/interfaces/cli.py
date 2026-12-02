@@ -270,7 +270,14 @@ def cmd_serve(args: argparse.Namespace) -> int:
         import time
 
         threading.Thread(target=loop, daemon=True).start()
-    http_api.serve(engine, host=args.host, port=args.port)
+    http_api.serve(
+        engine,
+        host=args.host,
+        port=args.port,
+        token=getattr(args, "token", None),
+        allow_origin=getattr(args, "allow_origin", None),
+        access_log=bool(getattr(args, "access_log", False)),
+    )
     return 0
 
 
@@ -397,6 +404,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, default=8787)
     p.add_argument("--watch", action="store_true", help="incrementally re-index changed files")
     p.add_argument("--watch-interval", type=float, default=2.0)
+    p.add_argument(
+        "--token",
+        default=None,
+        help="require 'Authorization: Bearer <token>' on every route except health (env CTXE_TOKEN)",
+    )
+    p.add_argument(
+        "--allow-origin",
+        default=None,
+        help="send Access-Control-Allow-Origin for this origin (off by default)",
+    )
+    p.add_argument("--access-log", action="store_true", help="log one line per request to stderr")
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("mcp", parents=[_common()], help="MCP stdio server")
