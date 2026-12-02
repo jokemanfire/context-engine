@@ -396,6 +396,22 @@ dsh plugin --profile web add dsh-plugin-context-engine
 `CTXE_BIN` / `CTXE_CONFIG` 控制启动器用哪个可执行文件和配置；详见
 [`dsh-plugin/README.md`](dsh-plugin/README.md)。
 
+#### 在 Discover 里被搜到
+
+DSH 的官方推荐列表只收 `@deepseek-ai/*` 官方 bundle，第三方插件走**插件市场索引**：
+一个 JSON 文件列出可安装的 bundle 及其版本、图标和兼容范围。本仓库自带一份，
+在 DSH 的 **Plugins → Discover → Add index source** 里添加（jsDelivr 的 `@main` 分支地址，国内可达；GitHub raw 在部分网络下不通）：
+
+```text
+https://fastly.jsdelivr.net/gh/jokemanfire/context-engine@main/market/index.json
+```
+
+索引里的版本是 **Git 源**（`778e6a1` + `path:/dsh-plugin`），不需要先发 npm，
+点安装得到的就是 `dsh plugin add git+https://github.com/jokemanfire/context-engine.git#778e6a1&path:/dsh-plugin`。
+`market/plugins.txt` 是生成器输入；改了插件版本后，在 DSH 检出里重跑
+`pnpm --filter @deepseek-ai/dsh-plugin-market-generator start --input <repo>/market/plugins.txt --output <repo>/market/index.json --title "jokemanfire DSH plugins"`
+即可（生成器只列声明了 `dsh.bundle` 且非 `private` 的版本，写完还会用 `dsh-plugin-market-index` 校验一遍）。
+
 ## 现状与边界
 
 - token 估算是启发式（1 CJK ≈ 1 token，4 其它字符 ≈ 1 token），可通过 `set_tokenizer()` 换成 tiktoken / 厂商 tokenizer。

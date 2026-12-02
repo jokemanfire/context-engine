@@ -135,3 +135,30 @@ dsh plugin --profile web add dsh-plugin-context-engine
 A local checkout installs with `dsh plugin --profile web add
 link:/path/to/context-engine/dsh-plugin`. `CTXE_BIN` and `CTXE_CONFIG` choose the
 executable and config file; see [`dsh-plugin/README.md`](dsh-plugin/README.md).
+
+#### Get listed in Discover
+
+DSH's official recommendation list only carries `@deepseek-ai/*` bundles. A
+third-party bundle reaches users through a **plugin market index**: one JSON
+file listing installable bundles with their versions, icons, and compatibility.
+This repository ships one; add it under **Plugins → Discover → Add index
+source** (a jsDelivr `@main` address, reachable where GitHub raw is not):
+
+```text
+https://fastly.jsdelivr.net/gh/jokemanfire/context-engine@main/market/index.json
+```
+
+The listed version is a **Git source** (`778e6a1` plus `path:/dsh-plugin`), so no
+npm release is required first, and installing it runs
+`dsh plugin add git+https://github.com/jokemanfire/context-engine.git#778e6a1&path:/dsh-plugin`.
+`market/plugins.txt` is the generator input; after a version change, rerun from a
+DSH checkout:
+
+```sh
+pnpm --filter @deepseek-ai/dsh-plugin-market-generator start \
+  --input <repo>/market/plugins.txt --output <repo>/market/index.json \
+  --title "jokemanfire DSH plugins"
+```
+
+The generator lists only versions that declare `dsh.bundle` and are not `private`,
+and validates its output with `dsh-plugin-market-index` before writing it.

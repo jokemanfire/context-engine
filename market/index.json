@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "title": { "en": "jokemanfire DSH plugins", "zh": "jokemanfire 的 DSH 插件" },
+  "description": {
+    "en": "Community DSH bundles: Context Engine assembles memory, skills, sessions and docs into one MCP tool set.",
+    "zh": "社区 DSH 插件：Context Engine 把记忆、技能、会话与文档装配成一组 MCP 工具。"
+  },
+  "metadata": {
+    "categories": {
+      "context": { "title": { "en": "Context", "zh": "上下文" } }
+    },
+    "labels": {
+      "community": { "title": { "en": "Community", "zh": "社区" } }
+    }
+  },
+  "plugins": [
+    {
+      "name": "dsh-plugin-context-engine",
+      "title": { "en": "Context Engine", "zh": "上下文引擎" },
+      "description": {
+        "en": "Mounts the Context Engine MCP server in a DSH profile: one assembler over memory, skills, sessions and docs.",
+        "zh": "在 DSH profile 里挂载 Context Engine 的 MCP 服务：把记忆、技能、会话与文档统一装配。"
+      },
+      "author": "jokemanfire",
+      "homepage": "https://github.com/jokemanfire/context-engine/tree/main/dsh-plugin",
+      "repository": { "url": "https://github.com/jokemanfire/context-engine", "directory": "dsh-plugin" },
+      "metadata": {
+        "category": "context",
+        "labels": ["community"],
+        "keywords": ["dsh", "deepseek-harness", "mcp", "context", "memory", "skills", "rag"]
+      },
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1796183231,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/jokemanfire/context-engine",
+            "commit": "778e6a1cac626cf4534e89a6df72bf04c2929639",
+            "path": "dsh-plugin"
+          },
+          "engines": { "dsh": "*" }
+        }
+      ]
+    }
+  ]
+}
