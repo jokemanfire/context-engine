@@ -345,7 +345,7 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 覆盖：IR 往返、分块、四类 source、排序、去重、预算、截断、持久化、HTTP、MCP 全链路、蒸馏数据、压缩指标；
 以及技能原子性、工具/资源解析与可用工具过滤、`ProtectionError`、`allow-overflow`、代码块保留与
 `verify_preservation` 零丢失校验。检索契约、实体关联、融合排序与插件加载。增量刷新：追加/修改/删除、
-自动刷新节流、行级 append-only。共 54 个测试。
+自动刷新节流、行级 append-only。共 59 个测试。
 
 ## 现状与边界
 
@@ -353,6 +353,56 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 - 内置检索是词法 BM25、实体图和字符 n-gram 向量；真正的 embedding 以插件接入，不动上层。
 - 蒸馏的默认 teacher 是抽取式基线，不是大模型；换成任意 LLM 只需实现 `compress()`。
 - 评测指标（压缩比、fact recall）是便宜可复现的代理指标，不是人工评测。
+
+## 接入 DeepSeek Harness（dsh）
+
+DSH 用**每会话一个 append-only JSONL** 存历史（`session.v3.jsonl`：第一行是 header，其余是
+`turn/start`、`user/message`、`assistant/message`、`turn/end` 这类事件）。Context Engine 直接把这些
+日志当成 `session` 来源，不需要 DSH 改一行代码。
+
+```bash
+# DSH 部署根 = 存放 session-log root 的目录；工作区用 DSH_WORKSPACE 或当前目录
+ctxe init --preset dsh --home ~/.dsh -o context-engine.toml
+ctxe -c context-engine.toml stats
+ctxe -c context-engine.toml pack "上次部署失败怎么排查" --budget 1200
+```
+
+`dsh` preset 装配四类来源中的三类：
+
+| 来源 | 路径 | chunk |
+| --- | --- | --- |
+| 工作区指令 | `<workspace>/AGENTS.md`、`CLAUDE.md` | `kind=instruction`，`fidelity=exact` |
+| 项目文档 | `<workspace>/docs` | `kind=doc` |
+| 会话 | `<home>/sessions/**/*.jsonl` | `kind=session`，按窗口合并 |
+
+两条边界要注意：
+
+- **压缩要关掉**。DSH 的 JSONL 后端默认 `compression: 'zstd'`，本引擎只读明文 `*.jsonl`；压缩日志会被跳过。
+- **只取 message 事件**。`turn/start`、`step/end`、`turn/end` 这些不进入上下文，避免把编排事件当成对话。
+
+另一种接法是把引擎当 MCP 服务挂给 DSH 的 agent（引擎自带 `ctxe mcp`）：
+
+```jsonc
+// DSH 的 MCP server 配置里加一项，路径换成你的 context-engine.toml
+{
+  "mcpServers": {
+    "context-engine": {
+      "command": "ctxe",
+      "args": ["mcp", "-c", "/path/to/context-engine.toml"]
+    }
+  }
+}
+```
+
+暴露的工具：`context_search`、`context_assemble`、`context_compress`、`context_stats` —— agent 可以在
+动手前先要一个带出处的上下文包，而不是自己 grep 历史。两种接法互不冲突：preset 负责「把 DSH 的资产
+索引进来」，MCP 负责「让 DSH 的 agent 按需取」。
+
+可运行的例子（DSH 的 manager 行 + 一次真实 initialize/tools/list/tools/call 记录）：
+[`examples/dsh-mcp/`](examples/dsh-mcp/)。
+
+不在范围内：改 DSH 的装配/压缩逻辑、双向写回、把 DSH 的 context 插件搬进本仓库。本仓库只做
+一种中间表示和一次装配，DSH 仍是它自己的运行时。
 
 ## 贡献与通明湖社区
 

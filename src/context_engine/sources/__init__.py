@@ -1,6 +1,7 @@
 """Context sources. Each one turns a storage format into ContextChunks."""
 
 from .base import Source, split_markdown
+from .dsh import DshSessionSource
 from .files import FilesSource
 from .memory import MemorySource
 from .session import SessionSource
@@ -10,6 +11,7 @@ SOURCE_TYPES = {
     "files": FilesSource,
     "memory": MemorySource,
     "session": SessionSource,
+    "dsh_session": DshSessionSource,
     "skills": SkillsSource,
 }
 
@@ -26,6 +28,7 @@ __all__ = [
     "SOURCE_TYPES",
     "FilesSource",
     "MemorySource",
+    "DshSessionSource",
     "SessionSource",
     "SkillsSource",
     "build_source",

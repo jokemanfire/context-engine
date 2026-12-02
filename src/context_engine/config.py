@@ -133,8 +133,17 @@ class Config:
     def from_dict(cls, data: dict[str, Any], path: str | None = None) -> "Config":
         base = Path(path).expanduser().resolve().parent if path else None
         sources: list[SourceSpec] = []
+        known = set(SourceSpec.__dataclass_fields__)
         for item in data.get("sources", []):
-            spec = SourceSpec(**{k: v for k, v in item.items() if k in SourceSpec.__dataclass_fields__})
+            # Options are written flat by `to_toml` (`window = 6`, `kind =
+            # "doc"`) and may also come from a nested `[sources.options]` table;
+            # both forms must survive a write/read round-trip.
+            options = dict(item.get("options") or {})
+            options.update({k: v for k, v in item.items() if k not in known})
+            spec = SourceSpec(
+                **{k: v for k, v in item.items() if k in known and k != "options"},
+                options=options,
+            )
             if base is not None:
                 spec.path = _rebase(spec.path, base)
             sources.append(spec)
@@ -231,6 +240,49 @@ def openclaw_preset(home: str | None = None) -> Config:
         ),
     ]
     return Config(name="openclaw-workspace", sources=sources, engine=EngineConfig(budget_tokens=4000))
+
+
+def _dsh_home(root: str | None = None) -> Path:
+    """DSH deployment root: the directory that holds the session-log root."""
+    if root:
+        return Path(root).expanduser()
+    env = os.environ.get("DSH_HOME")
+    return Path(env).expanduser() if env else Path.home() / ".dsh"
+
+
+def dsh_preset(root: str | None = None, workspace: str | None = None) -> Config:
+    """Preset for a DeepSeek Harness deployment.
+
+    DSH keeps one append-only JSONL log per session under a configured root and
+    loads AGENTS.md / CLAUDE.md from the workspace. Sessions must use
+    ``compression: "none"`` (the backend default is Zstandard), otherwise this
+    source skips them.
+    """
+    deployment = _dsh_home(root)
+    workspace_path = Path(
+        workspace or os.environ.get("DSH_WORKSPACE") or Path.cwd()
+    ).expanduser()
+    sources = [
+        SourceSpec(
+            type="files",
+            path=[str(workspace_path / "AGENTS.md"), str(workspace_path / "CLAUDE.md")],
+            priority=0.85,
+            options={"kind": "instruction", "tags": ["dsh"]},
+        ),
+        SourceSpec(
+            type="files",
+            path=[str(workspace_path / "docs")],
+            priority=0.5,
+            options={"kind": "doc", "tags": ["dsh"]},
+        ),
+        SourceSpec(
+            type="dsh_session",
+            path=[str(deployment / "sessions")],
+            priority=0.45,
+            options={"window": 6},
+        ),
+    ]
+    return Config(name="dsh-deployment", sources=sources, engine=EngineConfig(budget_tokens=4000))
 
 
 def default_config(root: str | Path = ".") -> Config:

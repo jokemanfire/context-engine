@@ -59,6 +59,10 @@ class SessionSource(Source):
         self.supports_append = self.granularity == "line"
         self._line_counts: dict[str, int] = {}
 
+    def _message_for(self, entry: dict[str, Any]) -> tuple[str, str, float | None] | None:
+        """One chat turn from a log entry. Subclasses recognize other envelopes."""
+        return _message(entry)
+
     def candidate_files(self) -> list[Path]:
         files: list[Path] = []
         for root in self.paths():
@@ -112,7 +116,11 @@ class SessionSource(Source):
             if not isinstance(entry, dict):
                 line_no += 1
                 continue
-            role, body, stamp = _message(entry)
+            parsed = self._message_for(entry)
+            if parsed is None:
+                line_no += 1
+                continue
+            role, body, stamp = parsed
             if body.strip():
                 yield ContextChunk(
                     kind=Kind.SESSION,
@@ -151,7 +159,10 @@ class SessionSource(Source):
                 continue
             if not isinstance(entry, dict):
                 continue
-            role, body, stamp = _message(entry)
+            parsed = self._message_for(entry)
+            if parsed is None:
+                continue
+            role, body, stamp = parsed
             if body.strip():
                 turns.append((role, body.strip(), stamp))
         if not turns:

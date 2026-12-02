@@ -1,0 +1,27 @@
+# Minimal engine config for the DSH (DeepSeek Harness) example.
+# Point `path` entries at your own workspace / DSH deployment.
+name = "dsh-mcp-example"
+
+[engine]
+budget_tokens = 800
+
+[[sources]]
+type = "files"
+path = ["../demo_data/docs"]
+scope = "project"
+priority = 0.8
+kind = "instruction"
+
+[[sources]]
+type = "files"
+path = ["../demo_data/docs"]
+scope = "project"
+priority = 0.5
+kind = "doc"
+
+[[sources]]
+type = "session"
+path = "../demo_data/sessions"
+scope = "personal"
+priority = 0.45
+window = 6

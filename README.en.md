@@ -36,7 +36,7 @@ ctxe train --dataset data/ctx-sft.jsonl --dry-run
 
 ## Status
 
-54 tests, no runtime dependencies, no trained weights included.
+59 tests, no runtime dependencies, no trained weights included.
 Session transcripts support two granularities: `window` (default, N turns per
 chunk) and `line` (one chunk per JSONL line, append-only with stable ids).
 They are indexed incrementally: file `(mtime, size)` signatures,
@@ -51,3 +51,33 @@ Ranking is lexical (BM25-lite); embeddings are a planned, isolated channel.
 See `docs/ARCHITECTURE.md` and `docs/DISTILLATION.md`.
 
 Apache-2.0. Community proposal: `docs/PROPOSAL.md`.
+
+## DeepSeek Harness (dsh)
+
+DSH stores each session as an append-only JSONL log (`session.v3.jsonl`: a header
+line followed by `turn/start`, `user/message`, `assistant/message`, `turn/end`
+events). The engine reads those logs as a `session` source; no DSH change needed.
+
+```bash
+# --home is the DSH deployment root that holds the session-log root;
+# the workspace comes from DSH_WORKSPACE or the current directory.
+ctxe init --preset dsh --home ~/.dsh -o context-engine.toml
+ctxe -c context-engine.toml stats
+```
+
+The `dsh` preset wires three sources: workspace instructions (`AGENTS.md`,
+`CLAUDE.md`, exact), project docs (`docs/`), and the session logs (windowed
+`kind=session` chunks). Two boundaries: DSH's JSONL backend defaults to
+Zstandard compression, so set `compression: 'none'` or the logs are skipped;
+and only message events become chunks, so orchestration events never enter the
+context.
+
+The other direction is to mount the engine as an MCP server for DSH agents
+(`ctxe mcp`), which exposes `context_search`, `context_assemble`,
+`context_compress` and `context_stats`. The preset indexes DSH's assets; the
+MCP server lets an agent ask for a cited pack on demand. Out of scope: changing
+DSH's assembly or compaction, write-back, or importing its context plugins —
+this repository keeps one intermediate representation and one assembler.
+
+A runnable example (the DSH manager row plus one real initialize/tools/list/tools/call
+session) lives in [`examples/dsh-mcp/`](examples/dsh-mcp/).

@@ -1,0 +1,12 @@
+# Drop this row into a DSH profile's cordis.patch.yml (or the manager entry's
+# `config.servers` in cordis.yml). The manager mounts one MCP client per entry
+# and exposes the engine's four tools to agents that can call them.
+- id: mcp
+  name: '@deepseek-ai/dsh-mcp-manager'
+  inject: [credentials]
+  config:
+    servers:
+      context-engine:
+        transport: stdio
+        command: ctxe
+        args: ['mcp', '-c', '/absolute/path/to/examples/dsh-mcp/context-engine.toml']
