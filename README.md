@@ -139,6 +139,21 @@ ctxe serve --host 0.0.0.0 --port 8787 --token "$CTXE_TOKEN"
 - `--access-log` 每条请求打一行到 stderr（`<addr> <method> <path> <status>`）。
 - 非回环地址且没配 token 时，启动会打印一条 WARNING。
 
+
+### 索引持久化
+
+默认每次启动都全量扫盘。工作区大了以后，把索引落到本地 SQLite 可以跳过没变过的文件：
+
+```toml
+[engine]
+cache_path = "/var/lib/ctxe/index.sqlite"   # 或命令行 --cache /var/lib/ctxe/index.sqlite
+```
+
+- 启动时先算一遍源文件签名（每个文件的 `mtime` + `size`，加上 sources 配置）；与缓存里的一致就直接加载 chunk，**不读文件内容**。
+- 任何文件变化、增删或 sources 配置改动都会让签名失效 → 自动回退全量扫描并重写缓存。
+- 缓存文件损坏、无法写、或没有权限时**静默回退**到扫描：缓存只是加速，不参与正确性。
+- `ctxe refresh`（`serve --watch` / `/v1/reindex`）之后会把新状态写回缓存，下一个进程直接复用。
+
 ### MCP
 
 ```json
@@ -360,7 +375,7 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 覆盖：IR 往返、分块、四类 source、排序、去重、预算、截断、持久化、HTTP、MCP 全链路、蒸馏数据、压缩指标；
 以及技能原子性、工具/资源解析与可用工具过滤、`ProtectionError`、`allow-overflow`、代码块保留与
 `verify_preservation` 零丢失校验。检索契约、实体关联、融合排序与插件加载。增量刷新：追加/修改/删除、
-自动刷新节流、行级 append-only。共 67 个测试。
+自动刷新节流、行级 append-only。共 75 个测试。
 
 ## 现状与边界
 

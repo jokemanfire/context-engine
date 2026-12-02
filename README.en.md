@@ -36,7 +36,7 @@ ctxe train --dataset data/ctx-sft.jsonl --dry-run
 
 ## Status
 
-67 tests, no runtime dependencies, no trained weights included.
+75 tests, no runtime dependencies, no trained weights included.
 Session transcripts support two granularities: `window` (default, N turns per
 chunk) and `line` (one chunk per JSONL line, append-only with stable ids).
 They are indexed incrementally: file `(mtime, size)` signatures,
@@ -100,3 +100,21 @@ being read; malformed JSON or out-of-range fields get `400`; a known route with
 the wrong method gets `405`; unknown paths get `404`. `--access-log` writes one
 line per request to stderr, and binding a non-loopback address without a token
 prints a startup warning.
+
+### Index cache
+
+By default every start scans all sources. For a large workspace, persist the
+chunk index to a local SQLite file:
+
+```toml
+[engine]
+cache_path = "/var/lib/ctxe/index.sqlite"   # or --cache /var/lib/ctxe/index.sqlite
+```
+
+On start the engine fingerprints every source file (`mtime` + `size`, plus the
+source configuration) and loads the cached chunks when nothing changed, without
+reading file contents. A changed, added or removed file invalidates the
+fingerprint and falls back to a full scan that rewrites the cache. A corrupt,
+read-only or unwritable cache falls back silently: it is an optimization, never
+a correctness dependency. After an incremental refresh (`serve --watch`,
+`/v1/reindex`) the new state is written back for the next process.

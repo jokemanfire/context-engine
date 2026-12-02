@@ -90,6 +90,9 @@ class EngineConfig:
     retrieval: RetrievalConfig = field(default_factory=RetrievalConfig)
     auto_refresh: bool = False
     refresh_interval_seconds: float = 2.0
+    #: Optional SQLite file that caches the last published chunk list, so a
+    #: restart only rescans files whose (mtime, size) changed.
+    cache_path: str | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "EngineConfig":
@@ -101,6 +104,8 @@ class EngineConfig:
             cfg.auto_refresh = bool(data["auto_refresh"])
         if "refresh_interval_seconds" in data:
             cfg.refresh_interval_seconds = float(data["refresh_interval_seconds"])
+        if data.get("cache_path"):
+            cfg.cache_path = str(data["cache_path"])
         if isinstance(data.get("kind_weights"), dict):
             cfg.kind_weights.update({str(k): float(v) for k, v in data["kind_weights"].items()})
         if isinstance(data.get("mix"), dict):
@@ -119,6 +124,7 @@ class EngineConfig:
             "retrieval": self.retrieval.to_dict(),
             "auto_refresh": self.auto_refresh,
             "refresh_interval_seconds": self.refresh_interval_seconds,
+            **({"cache_path": self.cache_path} if self.cache_path else {}),
         }
 
 
@@ -164,6 +170,7 @@ class Config:
             f"half_life_days = {self.engine.half_life_days:.1f}",
             f"auto_refresh = {'true' if self.engine.auto_refresh else 'false'}",
             f"refresh_interval_seconds = {self.engine.refresh_interval_seconds:.1f}",
+            *([f'cache_path = "{_esc(self.engine.cache_path)}"'] if self.engine.cache_path else []),
             "",
             "[engine.kind_weights]",
         ]

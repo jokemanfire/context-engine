@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Iterable, Sequence
@@ -38,6 +41,11 @@ class ContextEngine:
         self._version = 0
         self._sources: list = []
         self._signature: dict[str, tuple[float, int]] = {}
+        # Optional SQLite cache of the last published chunk list. A cache miss
+        # or any cache error falls back to a full scan: it is an optimization,
+        # never a correctness dependency.
+        self.cache_path: str | None = getattr(self.config, "cache_path", None)
+        self._cache_lock = threading.Lock()
         self._file_sources: dict[str, object] = {}
         self._offsets: dict[str, int] = {}
         self._last_refresh = 0.0
@@ -50,9 +58,15 @@ class ContextEngine:
 
     # -- indexing ---------------------------------------------------------
     def index(self) -> list[ContextChunk]:
+        self._sources = [build_source(spec) for spec in self.sources]
+        signature = self._compute_signature()
+        if self.cache_path:
+            cached = self._load_cache(signature)
+            if cached is not None:
+                self._publish(cached, signature)
+                return cached
         chunks: list[ContextChunk] = []
         seen: set[str] = set()
-        self._sources = [build_source(spec) for spec in self.sources]
         for source in self._sources:
             for chunk in source.scan():
                 if not chunk.content.strip() or chunk.id in seen:
@@ -60,13 +74,89 @@ class ContextEngine:
                 seen.add(chunk.id)
                 chunks.append(chunk)
         chunks.sort(key=lambda c: (c.kind.value, c.title))
-        self.chunks = chunks
-        self._version += 1
-        self.indexed_at = time.time()
-        self._signature = self._compute_signature()
-        self._offsets = {path: sig[1] for path, sig in self._signature.items()}
-        self._pipelines.clear()
+        self._publish(chunks, signature)
+        self._save_cache(signature)
         return chunks
+
+    def _publish(self, chunks: list[ContextChunk], signature: dict[str, tuple[float, int]]) -> None:
+        self.chunks = chunks
+        self.indexed_at = time.time()
+        self._signature = signature
+        self._offsets = {path: sig[1] for path, sig in signature.items()}
+        self._version += 1
+        self._pipelines.clear()
+
+    # -- on-disk cache ----------------------------------------------------
+    CACHE_SCHEMA = "1"
+
+    def _signature_digest(self, signature: dict[str, tuple[float, int]]) -> str:
+        payload = {
+            "schema": self.CACHE_SCHEMA,
+            "sources": [spec.to_dict() for spec in self.sources],
+            "files": sorted(
+                (path, float(mtime), int(size)) for path, (mtime, size) in signature.items()
+            ),
+        }
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+
+    def _cache_file(self) -> Path | None:
+        if not self.cache_path:
+            return None
+        return Path(self.cache_path).expanduser()
+
+    def _load_cache(self, signature: dict[str, tuple[float, int]]) -> list[ContextChunk] | None:
+        path = self._cache_file()
+        if path is None or not path.is_file():
+            return None
+        try:
+            with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
+                meta = dict(db.execute("select key, value from meta").fetchall())
+                if meta.get("schema") != self.CACHE_SCHEMA:
+                    return None
+                if meta.get("signature") != self._signature_digest(signature):
+                    return None
+                rows = db.execute("select json from chunks order by ord").fetchall()
+            chunks = [ContextChunk.from_dict(json.loads(row[0])) for row in rows]
+            return chunks or None
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+            return None
+
+    def _save_cache(self, signature: dict[str, tuple[float, int]]) -> None:
+        path = self._cache_file()
+        if path is None:
+            return
+        try:
+            self._write_cache(path, signature)
+        except (sqlite3.Error, OSError):
+            # A truncated or foreign file at the cache path must not disable
+            # caching forever: drop it once and rewrite.
+            try:
+                path.unlink(missing_ok=True)
+                self._write_cache(path, signature)
+            except (sqlite3.Error, OSError):
+                return
+
+    def _write_cache(self, path: Path, signature: dict[str, tuple[float, int]]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self._cache_lock, sqlite3.connect(path) as db:
+            db.execute("create table if not exists meta(key text primary key, value text not null)")
+            db.execute(
+                "create table if not exists chunks(ord integer primary key, json text not null)"
+            )
+            db.execute("delete from chunks")
+            db.executemany(
+                "insert into chunks(ord, json) values (?, ?)",
+                [
+                    (index, json.dumps(chunk.to_dict(), ensure_ascii=False))
+                    for index, chunk in enumerate(self.chunks)
+                ],
+            )
+            db.execute(
+                "insert or replace into meta(key, value) values ('schema', ?), ('signature', ?)",
+                (self.CACHE_SCHEMA, self._signature_digest(signature)),
+            )
 
     # -- live refresh -----------------------------------------------------
     def _compute_signature(self) -> dict[str, tuple[float, int]]:
@@ -148,6 +238,7 @@ class ContextEngine:
         for path, sig in new_signature.items():
             if path in replaced:
                 self._offsets[path] = sig[1]
+        self._save_cache(new_signature)
         return {
             "changed": len(changed),
             "appended": appended,
