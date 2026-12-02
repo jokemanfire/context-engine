@@ -286,6 +286,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         allow_origin=getattr(args, "allow_origin", None),
         access_log=bool(getattr(args, "access_log", False)),
         max_concurrent=getattr(args, "max_concurrent", None),
+        max_body=getattr(args, "max_body", 2_000_000),
     )
     return 0
 
@@ -429,6 +430,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="bound concurrent assemble/compress calls (default: CPU count); extra requests get 429",
+    )
+    p.add_argument(
+        "--max-body",
+        type=int,
+        default=2_000_000,
+        help="maximum request body in bytes (default 2000000); larger bodies get 413",
     )
     p.set_defaults(func=cmd_serve)
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import signal
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -76,6 +77,7 @@ class ContextAPI:
         token: str | None = None,
         allow_origin: str | None = None,
         max_concurrent: int | None = None,
+        max_body: int = MAX_BODY,
     ):
         self.engine = engine
         self.lock = threading.Lock()
@@ -87,6 +89,7 @@ class ContextAPI:
             threading.BoundedSemaphore(max(1, int(max_concurrent))) if max_concurrent else None
         )
         self.max_concurrent = int(max_concurrent) if max_concurrent else None
+        self.max_body = int(max_body)
 
     def _busy(self) -> tuple[int, dict]:
         return 429, {
@@ -222,6 +225,10 @@ class ContextAPI:
 def make_handler(api: ContextAPI, access_log: bool = False):
     class Handler(BaseHTTPRequestHandler):
         server_version = "ContextEngine/0.1"
+        # Keep-alive for well-behaved clients, but never hold a worker thread
+        # forever on an idle or slow-reading connection (slowloris).
+        protocol_version = "HTTP/1.1"
+        timeout = 30
 
         # -- plumbing -----------------------------------------------------
         def _send(self, status: int, payload: dict) -> None:
@@ -238,8 +245,8 @@ def make_handler(api: ContextAPI, access_log: bool = False):
 
         def _body(self) -> dict:
             length = int(self.headers.get("Content-Length") or 0)
-            if length > MAX_BODY:
-                raise PayloadTooLarge(f"body exceeds {MAX_BODY} bytes")
+            if length > api.max_body:
+                raise PayloadTooLarge(f"body exceeds {api.max_body} bytes")
             if length <= 0:
                 return {}
             raw = self.rfile.read(length)
@@ -328,14 +335,18 @@ def make_server(
     allow_origin: str | None = None,
     access_log: bool = False,
     max_concurrent: int | None = None,
+    max_body: int = MAX_BODY,
 ) -> ThreadingHTTPServer:
     api = ContextAPI(
         engine,
         token=token,
         allow_origin=allow_origin,
         max_concurrent=max_concurrent,
+        max_body=max_body,
     )
-    return ThreadingHTTPServer((host, port), make_handler(api, access_log=access_log))
+    server = ThreadingHTTPServer((host, port), make_handler(api, access_log=access_log))
+    server.daemon_threads = True
+    return server
 
 
 def _is_loopback(host: str) -> bool:
@@ -350,6 +361,7 @@ def serve(
     allow_origin: str | None = None,
     access_log: bool = False,
     max_concurrent: int | None = None,
+    max_body: int = MAX_BODY,
 ) -> None:
     token = token or os.environ.get("CTXE_TOKEN") or None
     max_concurrent = max_concurrent or max(1, os.cpu_count() or 1)
@@ -362,6 +374,7 @@ def serve(
         allow_origin=allow_origin,
         access_log=access_log,
         max_concurrent=max_concurrent,
+        max_body=max_body,
     )
     auth = "bearer token required" if token else "no auth (open)"
     print(
@@ -375,6 +388,16 @@ def serve(
             file=sys.stderr,
             flush=True,
         )
+    # Containers stop processes with SIGTERM: drain instead of dropping requests.
+    def _graceful(signum: int, _frame) -> None:
+        print(f"context-engine: received signal {signum}, shutting down", file=sys.stderr, flush=True)
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    for received in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(received, _graceful)
+        except ValueError:  # not the main thread
+            pass
     try:
         server.serve_forever()
     except KeyboardInterrupt:

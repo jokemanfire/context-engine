@@ -135,8 +135,9 @@ ctxe serve --host 0.0.0.0 --port 8787 --token "$CTXE_TOKEN"
 
 - 除 `/healthz`、`/v1/health` 外，所有路由要求 `Authorization: Bearer <token>`，比较用常量时间；未带或错误返回 `401` + `WWW-Authenticate`。
 - CORS 默认关闭；要给浏览器控制台用时显式 `--allow-origin https://console.example`（同时放行 `OPTIONS` 预检）。
-- 请求体上限 2 MB（超出 `413`，不读入内存）；非法 JSON、`limit` 之类字段类型/范围不对给 `400`；已知路径用错方法给 `405`；未知路径 `404`。
+- 请求体上限默认 2 MB，可用 `--max-body` 调整（超出 `413`，不读入内存）；非法 JSON、`limit` 之类字段类型/范围不对给 `400`；已知路径用错方法给 `405`；未知路径 `404`。
 - `--access-log` 每条请求打一行到 stderr（`<addr> <method> <path> <status>`）。
+- 连接空闲 30 秒自动断开（HTTP/1.1 keep-alive + 超时），不会被慢连接占住线程；收到 `SIGTERM`/`SIGINT` 会停止接收新请求并等待处理完再退出。
 - 非回环地址且没配 token 时，启动会打印一条 WARNING。
 
 
@@ -167,7 +168,7 @@ cache_path = "/var/lib/ctxe/index.sqlite"   # 或命令行 --cache /var/lib/ctxe
 }
 ```
 
-暴露的工具：`context_search`、`context_assemble`、`context_compress`、`context_stats`。
+暴露的工具：`context_search`、`context_assemble`、`context_compress`、`context_stats`。单行 JSON-RPC 超过 8 MB 会直接回 `-32600 request too large` 并继续读下一行，不会把整行缓进内存。
 
 ## 蒸馏成上下文小模型
 
@@ -375,7 +376,7 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 覆盖：IR 往返、分块、四类 source、排序、去重、预算、截断、持久化、HTTP、MCP 全链路、蒸馏数据、压缩指标；
 以及技能原子性、工具/资源解析与可用工具过滤、`ProtectionError`、`allow-overflow`、代码块保留与
 `verify_preservation` 零丢失校验。检索契约、实体关联、融合排序与插件加载。增量刷新：追加/修改/删除、
-自动刷新节流、行级 append-only。共 75 个测试。
+自动刷新节流、行级 append-only。共 79 个测试。
 
 ## 现状与边界
 
