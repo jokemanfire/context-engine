@@ -1,0 +1,4 @@
+# Sources for the DSH plugin market index (docs/user/guide/plugin-market.md).
+# One npm package name or https Git repository URL per line.
+# The package lives in dsh-plugin/ of this repository, so the Git source lists it.
+https://github.com/jokemanfire/context-engine
