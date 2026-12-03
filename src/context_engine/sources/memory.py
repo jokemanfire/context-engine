@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterable
 
-from ..ir import ContextChunk, Kind, Provenance
+from ..ir import ContextChunk, Kind, Provenance, SourceClass
 from .base import Source, read_text, split_markdown
 
 
@@ -22,6 +22,8 @@ def _expand(paths: list[str]) -> list[Path]:
 
 class MemorySource(Source):
     type = "memory"
+    # The agent edits these files during a run.
+    source_class = SourceClass.DYNAMIC
 
     def candidate_files(self) -> list[Path]:
         return _expand(self.spec.paths())

@@ -13,7 +13,7 @@ from typing import Iterable, Sequence
 from .config import Config, EngineConfig, SourceSpec
 from .dedup import dedupe
 from .errors import ProtectionError
-from .ir import ContextBundle, ContextChunk, Fidelity, Kind, PackedChunk
+from .ir import ContextBundle, ContextChunk, Fidelity, Kind, PackedChunk, SourceClass
 from .rank import Ranker
 from .retrieval import RetrievalConfig, RetrievalHit, build_factories, build_pipeline
 from .sources import build_source
@@ -29,6 +29,21 @@ def _as_kinds(kinds: Sequence[str] | str | None) -> set[str] | None:
     return {str(k) for k in kinds}
 
 
+def _as_classes(classes: Sequence[str] | str | None) -> set[str] | None:
+    if classes is None:
+        return None
+    if isinstance(classes, str):
+        classes = [classes]
+    wanted = {str(c).strip().lower() for c in classes}
+    unknown = wanted - {c.value for c in SourceClass}
+    if unknown:
+        raise ValueError(
+            f"unknown source class: {', '.join(sorted(unknown))} "
+            f"(expected static or dynamic)"
+        )
+    return wanted
+
+
 class ContextEngine:
     def __init__(self, sources: Iterable[SourceSpec] | None = None, config: EngineConfig | None = None):
         self.sources = list(sources or [])
@@ -40,6 +55,12 @@ class ContextEngine:
         # list is never served to a later search.
         self._version = 0
         self._sources: list = []
+        # `(class, key)` per configured source, in spec order. The key is what
+        # chunks carry as `metadata["source_key"]` so a report can attribute
+        # every chunk to the spec that produced it, even when several specs
+        # share a type.
+        self._identities: list[tuple[SourceClass, str]] = []
+        self._file_identity: dict[str, tuple[SourceClass, str]] = {}
         self._signature: dict[str, tuple[float, int]] = {}
         # Optional SQLite cache of the last published chunk list. A cache miss
         # or any cache error falls back to a full scan: it is an optimization,
@@ -58,8 +79,40 @@ class ContextEngine:
         return cls(cfg.sources, cfg.engine)
 
     # -- indexing ---------------------------------------------------------
-    def index(self) -> list[ContextChunk]:
+    def _build_sources(self) -> None:
+        """Instantiate adapters and resolve each spec's static/dynamic class."""
         self._sources = [build_source(spec) for spec in self.sources]
+        self._identities = []
+        for index, (spec, source) in enumerate(zip(self.sources, self._sources)):
+            self._identities.append(
+                (self._resolve_class(spec, source), f"{spec.type}:{index}")
+            )
+
+    def _resolve_class(self, spec: SourceSpec, source: object) -> SourceClass:
+        """Explicit `class` wins; otherwise the adapter declares its own."""
+        configured = str(getattr(spec, "source_class", "auto") or "auto").lower()
+        if configured in {c.value for c in SourceClass}:
+            return SourceClass(configured)
+        return getattr(source, "source_class", SourceClass.STATIC)
+
+    @staticmethod
+    def _tag(chunk: ContextChunk, identity: tuple[SourceClass, str]) -> None:
+        klass, key = identity
+        chunk.metadata.setdefault("source_class", klass.value)
+        chunk.metadata.setdefault("source_key", key)
+
+    def _tag_fresh(self, chunks: Iterable[ContextChunk]) -> None:
+        """Attribute refresh output to a spec (path first, type as fallback)."""
+        by_type = {key.split(":", 1)[0]: (klass, key) for klass, key in self._identities}
+        for chunk in chunks:
+            identity = self._file_identity.get(chunk.provenance.path or "")
+            if identity is None:
+                identity = by_type.get(chunk.provenance.source)
+            if identity is not None:
+                self._tag(chunk, identity)
+
+    def index(self) -> list[ContextChunk]:
+        self._build_sources()
         signature = self._compute_signature()
         if self.cache_path:
             cached = self._load_cache(signature)
@@ -68,10 +121,11 @@ class ContextEngine:
                 return cached
         chunks: list[ContextChunk] = []
         seen: set[str] = set()
-        for source in self._sources:
+        for source, identity in zip(self._sources, self._identities):
             for chunk in source.scan():
                 if not chunk.content.strip() or chunk.id in seen:
                     continue
+                self._tag(chunk, identity)
                 seen.add(chunk.id)
                 chunks.append(chunk)
         chunks.sort(key=lambda c: (c.kind.value, c.title))
@@ -88,7 +142,7 @@ class ContextEngine:
         self._pipelines.clear()
 
     # -- on-disk cache ----------------------------------------------------
-    CACHE_SCHEMA = "1"
+    CACHE_SCHEMA = "2"
 
     def _signature_digest(self, signature: dict[str, tuple[float, int]]) -> str:
         payload = {
@@ -163,7 +217,7 @@ class ContextEngine:
     def _compute_signature(self) -> dict[str, tuple[float, int]]:
         signature: dict[str, tuple[float, int]] = {}
         self._file_sources = {}
-        for source in self._sources:
+        for source, identity in zip(self._sources, self._identities):
             for path in source.candidate_files():
                 try:
                     stat = path.stat()
@@ -172,6 +226,7 @@ class ContextEngine:
                 key = str(path)
                 signature[key] = (stat.st_mtime, stat.st_size)
                 self._file_sources[key] = source
+                self._file_identity[key] = identity
         return signature
 
     def refresh(self, force: bool = False) -> dict:
@@ -222,6 +277,7 @@ class ContextEngine:
             wanted = [Path(p) for p in replaced]
             for source in self._sources:
                 fresh.extend(source.scan(paths=wanted))
+        self._tag_fresh(fresh)
         kept = [c for c in self.chunks if not (c.provenance.path in replaced)]
         seen: set[str] = set()
         merged: list[ContextChunk] = []
@@ -288,15 +344,49 @@ class ContextEngine:
             self._pipelines[key] = pipeline
         return pipeline
 
+    def _chunk_class(self, chunk: ContextChunk) -> str:
+        """Static/dynamic for one chunk, tolerant of a hand-built chunk list."""
+        declared = chunk.metadata.get("source_class")
+        if declared in {c.value for c in SourceClass}:
+            return str(declared)
+        for klass, key in self._identities:
+            if key.split(":", 1)[0] == chunk.provenance.source:
+                return klass.value
+        return SourceClass.STATIC.value
+
+    def sources_report(self) -> list[dict]:
+        """One row per configured source, with its class and indexed size."""
+        rows: list[dict] = []
+        for spec, (klass, key) in zip(self.sources, self._identities):
+            owned = [c for c in self.chunks if c.metadata.get("source_key") == key]
+            row = spec.to_dict()
+            row["class"] = klass.value
+            row["chunks"] = len(owned)
+            row["tokens"] = sum(c.token_estimate for c in owned)
+            rows.append(row)
+        return rows
+
     def stats(self) -> dict:
         counts: dict[str, int] = {}
         tokens: dict[str, int] = {}
+        by_class: dict[str, dict[str, int]] = {
+            c.value: {"sources": 0, "chunks": 0, "tokens": 0} for c in SourceClass
+        }
         for chunk in self.chunks:
             counts[chunk.kind.value] = counts.get(chunk.kind.value, 0) + 1
             tokens[chunk.kind.value] = tokens.get(chunk.kind.value, 0) + chunk.token_estimate
+            bucket = by_class[self._chunk_class(chunk)]
+            bucket["chunks"] += 1
+            bucket["tokens"] += chunk.token_estimate
+        for klass, _ in self._identities:
+            by_class[klass.value]["sources"] += 1
         return {
             "sources": len(self.sources),
-            "source_specs": [s.to_dict() for s in self.sources],
+            "source_specs": [
+                {**spec.to_dict(), "class": klass.value}
+                for spec, (klass, _) in zip(self.sources, self._identities)
+            ],
+            "by_class": by_class,
             "chunks": len(self.chunks),
             "invalid_skills": len({
                 c.provenance.path
@@ -320,18 +410,22 @@ class ContextEngine:
         scope: str | None = None,
         min_score: float = 0.0,
         strategies: Sequence[str] | None = None,
+        classes: Sequence[str] | str | None = None,
     ) -> list[PackedChunk]:
         self.ensure_index()
         if self.config.auto_refresh:
             self.refresh()
         wanted = _as_kinds(kinds)
+        wanted_classes = _as_classes(classes)
         # One snapshot for the pool and the pipeline: a concurrent refresh must
         # not pair an old pool with an index of the new chunk list.
         chunks = self.chunks
         pool = [
             c
             for c in chunks
-            if (wanted is None or c.kind.value in wanted) and (scope is None or c.scope == scope)
+            if (wanted is None or c.kind.value in wanted)
+            and (scope is None or c.scope == scope)
+            and (wanted_classes is None or self._chunk_class(c) in wanted_classes)
         ]
         if not pool:
             return []
@@ -355,6 +449,7 @@ class ContextEngine:
         on_protected_overflow: str = "warn",
         available_tools: Sequence[str] | None = None,
         strategies: Sequence[str] | None = None,
+        classes: Sequence[str] | str | None = None,
     ) -> ContextBundle:
         """Assemble a pack; chunks sharing ``group_id`` are atomic.
 
@@ -377,6 +472,7 @@ class ContextEngine:
             scope=scope,
             min_score=min_score,
             strategies=strategies,
+            classes=classes,
         )
         unique, dropped = dedupe(ranked, self.config.dup_threshold)
         bundle = ContextBundle(query=query, budget_tokens=budget, dropped=list(dropped))

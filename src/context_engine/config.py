@@ -12,8 +12,23 @@ try:  # Python >= 3.11
 except ModuleNotFoundError:  # pragma: no cover - Python 3.10
     import tomli as tomllib  # type: ignore[no-redef]
 
+from .ir import SourceClass
 from .rank import DEFAULT_KIND_WEIGHTS, DEFAULT_MIX
 from .retrieval import RetrievalConfig
+
+#: `class` values a source spec may carry. `auto` defers to the adapter.
+SOURCE_CLASS_AUTO = "auto"
+SOURCE_CLASSES = (SOURCE_CLASS_AUTO, SourceClass.STATIC.value, SourceClass.DYNAMIC.value)
+
+
+def normalize_source_class(value: Any, where: str = "sources") -> str:
+    """Validate a configured source class; ``auto`` means "adapter default"."""
+    text = str(value).strip().lower() if value is not None else SOURCE_CLASS_AUTO
+    if text not in SOURCE_CLASSES:
+        raise ValueError(
+            f"{where}: class must be one of {', '.join(SOURCE_CLASSES)} (got {value!r})"
+        )
+    return text
 
 
 @dataclass
@@ -22,6 +37,10 @@ class SourceSpec:
     path: str | list[str] | None = None
     scope: str = "global"
     priority: float = 0.5
+    #: `static`, `dynamic`, or `auto` (the adapter decides). This is the
+    #: interface-level split between inputs that only change when an operator
+    #: edits them and inputs that change while the engine runs.
+    source_class: str = SOURCE_CLASS_AUTO
     options: dict[str, Any] = field(default_factory=dict)
 
     def paths(self) -> list[str]:
@@ -37,6 +56,7 @@ class SourceSpec:
             "path": self.path,
             "scope": self.scope,
             "priority": self.priority,
+            "class": self.source_class,
             "options": self.options,
         }
 
@@ -49,6 +69,7 @@ class SourceSpec:
             lines.append(f'path = "{_esc(self.path)}"')
         lines.append(f'scope = "{_esc(self.scope)}"')
         lines.append(f"priority = {float(self.priority):.2f}")
+        lines.append(f'class = "{_esc(self.source_class)}"')
         for key, value in self.options.items():
             if isinstance(value, bool):
                 lines.append(f"{key} = {'true' if value else 'false'}")
@@ -145,11 +166,14 @@ class Config:
             # "doc"`) and may also come from a nested `[sources.options]` table;
             # both forms must survive a write/read round-trip.
             options = dict(item.get("options") or {})
-            options.update({k: v for k, v in item.items() if k not in known})
-            spec = SourceSpec(
-                **{k: v for k, v in item.items() if k in known and k != "options"},
-                options=options,
-            )
+            options.update({
+                k: v for k, v in item.items() if k not in known and k != "class"
+            })
+            fields = {k: v for k, v in item.items() if k in known and k != "options"}
+            # `class` is the TOML spelling of `source_class` (`class` is a
+            # Python keyword, so the dataclass field cannot use it).
+            fields["source_class"] = normalize_source_class(item.get("class"), "sources")
+            spec = SourceSpec(**fields, options=options)
             if base is not None:
                 spec.path = _rebase(spec.path, base)
             sources.append(spec)

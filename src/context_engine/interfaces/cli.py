@@ -82,13 +82,18 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 def cmd_sources(args: argparse.Namespace) -> int:
     engine = _engine(args)
-    specs = [s.to_dict() for s in engine.sources]
+    specs = engine.sources_report()
     if args.json:
         _print(specs)
         return 0
     for spec in specs:
         paths = spec["path"] if isinstance(spec["path"], list) else [spec["path"]]
-        print(f"{spec['type']:<8} scope={spec['scope']:<10} priority={spec['priority']:.2f}")
+        chunks = spec.get("chunks", 0)
+        tokens = spec.get("tokens", 0)
+        print(
+            f"{spec['type']:<8} class={spec['class']:<7} scope={spec['scope']:<10}"
+            f" priority={spec['priority']:.2f} chunks={chunks} tokens={tokens}"
+        )
         for path in paths:
             if path:
                 print(f"         {path}")
@@ -128,6 +133,7 @@ def cmd_search(args: argparse.Namespace) -> int:
         kinds=args.kind,
         scope=args.scope,
         strategies=args.strategy,
+        classes=args.source_class,
     )
     if args.json:
         _print([h.to_dict() for h in hits])
@@ -156,6 +162,7 @@ def cmd_pack(args: argparse.Namespace) -> int:
         on_protected_overflow="raise" if args.strict else "warn",
         available_tools=args.tool,
         strategies=args.strategy,
+        classes=args.source_class,
     )
     if args.json:
         _print(bundle.to_dict())
@@ -350,6 +357,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--kind", action="append", choices=[k.value for k in Kind])
     p.add_argument("--scope")
     p.add_argument("--strategy", action="append", help="retrieval strategy override (repeatable)")
+    p.add_argument(
+        "--class",
+        dest="source_class",
+        action="append",
+        choices=["static", "dynamic"],
+        help="restrict to static or dynamic inputs (repeatable)",
+    )
     p.add_argument("--explain", action="store_true", help="show per-strategy score contributions")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_search)
@@ -365,6 +379,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--strict", action="store_true", help="fail if protected content cannot fit")
     p.add_argument("--tool", action="append", help="available tool name (repeatable); filters skills that need others")
     p.add_argument("--strategy", action="append", help="retrieval strategy override (repeatable)")
+    p.add_argument(
+        "--class",
+        dest="source_class",
+        action="append",
+        choices=["static", "dynamic"],
+        help="restrict to static or dynamic inputs (repeatable)",
+    )
     p.set_defaults(func=cmd_pack)
 
     p = sub.add_parser("compress", parents=[_common()], help="compress a pack with a student model")

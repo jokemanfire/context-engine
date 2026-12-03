@@ -169,7 +169,7 @@ cache_path = "/var/lib/ctxe/index.sqlite"   # 或命令行 --cache /var/lib/ctxe
 }
 ```
 
-暴露的工具：`context_search`、`context_assemble`、`context_compress`、`context_stats`。单行 JSON-RPC 超过 8 MB 会直接回 `-32600 request too large` 并继续读下一行，不会把整行缓进内存。
+暴露的工具：`context_search`、`context_assemble`、`context_compress`、`context_stats`、`context_sources`。单行 JSON-RPC 超过 8 MB 会直接回 `-32600 request too large` 并继续读下一行，不会把整行缓进内存。
 
 ## 蒸馏成上下文小模型
 
@@ -339,6 +339,25 @@ $ ctxe pack "预算" --budget 80 --strict
 error: protected group skill:context-engineering needs 236 tokens, 15 left (budget=80)
 ```
 
+## 静态源与动态源
+
+输入源在外部接口上只分两类，区别不是格式，而是**什么时候需要重建索引**：
+
+| 类别 | 什么时候变 | 典型来源 | 索引策略 |
+| --- | --- | --- | --- |
+| `static` | 只有人改文件时才变 | 项目文档、指令文件（AGENTS.md / CLAUDE.md）、技能手册 | 索引一次；`refresh` 只补扫 `mtime`/`size` 变了的文件 |
+| `dynamic` | 引擎运行期间自己会变 | 会话日志（append-only）、agent 会重写的记忆文件 | 按需/定时 `refresh`；append-only 的只读新增字节 |
+
+适配器自带默认分类：`files` / `skills` 是 `static`，`memory` / `session` / `dsh_session` 是 `dynamic`。
+`[[sources]]` 里写 `class = "static"` 或 `class = "dynamic"` 可以覆盖；不写等于 `auto`（跟随适配器）。
+
+接口上能看到这个区分：
+
+- `GET /v1/sources`（`ctxe sources`）每个源带 `class`、`chunks`、`tokens`，并额外给出 `by_class` 分组。
+- `GET /v1/stats`（`ctxe stats`、MCP `context_stats`）多一个 `by_class`：每类的源数 / 块数 / token 数。
+- `search` / `assemble` 支持 `classes`（HTTP 也认 `class`），只从某一类里取；MCP 新增 `context_sources` 工具。
+- 每个 chunk 的 `metadata` 带 `source_class` 与 `source_key`，pack 里能直接分清哪条是静态规则、哪条是运行时内容。
+
 ## 设计不变量
 
 1. **可溯源**：每个块都能回答「从哪个文件、哪一节来」。
@@ -377,7 +396,7 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 覆盖：IR 往返、分块、四类 source、排序、去重、预算、截断、持久化、HTTP、MCP 全链路、蒸馏数据、压缩指标；
 以及技能原子性、工具/资源解析与可用工具过滤、`ProtectionError`、`allow-overflow`、代码块保留与
 `verify_preservation` 零丢失校验。检索契约、实体关联、融合排序与插件加载。增量刷新：追加/修改/删除、
-自动刷新节流、行级 append-only。共 80 个测试。
+自动刷新节流、行级 append-only、静态/动态源分类与过滤。共 93 个测试。
 
 ## 现状与边界
 
