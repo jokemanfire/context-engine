@@ -344,6 +344,14 @@ class ContextEngine:
             self._pipelines[key] = pipeline
         return pipeline
 
+    def _class_totals(self, packed: Iterable[PackedChunk]) -> dict[str, dict[str, int]]:
+        totals = {c.value: {"chunks": 0, "tokens": 0} for c in SourceClass}
+        for item in packed:
+            bucket = totals[self._chunk_class(item.chunk)]
+            bucket["chunks"] += 1
+            bucket["tokens"] += item.chunk.token_estimate
+        return {name: value for name, value in totals.items() if value["chunks"]}
+
     def _chunk_class(self, chunk: ContextChunk) -> str:
         """Static/dynamic for one chunk, tolerant of a hand-built chunk list."""
         declared = chunk.metadata.get("source_class")
@@ -552,6 +560,7 @@ class ContextEngine:
                 bundle.truncated = True
 
         bundle.used_tokens = min(budget, used)
+        bundle.by_class = self._class_totals(bundle.chunks)
         if bundle.violations and on_protected_overflow == "raise":
             raise ProtectionError("; ".join(bundle.violations) + f" (budget={budget})")
         return bundle
