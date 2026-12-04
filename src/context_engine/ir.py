@@ -179,6 +179,9 @@ class ContextBundle:
     """A budgeted, provenance-carrying context pack ready for a model call."""
 
     query: str
+    #: Identifier for feedback: a caller reports which chunks it used or
+    #: rejected against this pack. Empty when evolution is disabled.
+    pack_id: str = ""
     chunks: list[PackedChunk] = field(default_factory=list)
     budget_tokens: int = 2000
     used_tokens: int = 0
@@ -228,6 +231,7 @@ class ContextBundle:
     def to_dict(self) -> dict[str, Any]:
         return {
             "query": self.query,
+            **({"pack_id": self.pack_id} if self.pack_id else {}),
             "budget_tokens": self.budget_tokens,
             "used_tokens": self.used_tokens,
             "dropped": self.dropped,

@@ -62,6 +62,32 @@ falls back to a full refresh. `POST /v1/reindex` accepts `classes`, and
 `ctxe serve --watch` refreshes dynamic inputs unless `--watch-class` says
 otherwise.
 
+## Self-evolution (opt-in, off by default)
+
+The engine can learn per-kind ranking weights from feedback, but only when the
+operator turns it on:
+
+```toml
+[evolution]
+enabled = false        # default: nothing is recorded, learned, or promoted
+min_samples = 20       # refuse to promote below this many samples
+ema_alpha = 0.20       # how far each step moves toward the target
+max_step = 0.20        # a single promote changes each weight by at most ±20%
+```
+
+With it enabled, `assemble` returns a `pack_id`; `POST /v1/feedback`
+(`context_feedback` over MCP) reports which chunks were used, cited, edited, or
+rejected. `GET /v1/evolution` shows the version, samples, weights and history,
+`POST /v1/evolution/preview` computes a candidate without applying it, and
+`POST /v1/evolution/promote` applies it, bumps the version, and keeps the last
+five versions for rollback. While disabled, the write endpoints answer
+`409 EvolutionDisabled`, packs carry no id, and no state file is written.
+
+Deliberately narrow: only ranking weights move — never code, prompts,
+`MEMORY.md`, or skills; feedback must be an external signal rather than the
+model grading itself; `min_samples` and `max_step` bound how far one batch of
+feedback can push the order.
+
 ## Quick start
 
 ```bash
@@ -74,7 +100,7 @@ ctxe train --dataset data/ctx-sft.jsonl --dry-run
 
 ## Status
 
-102 tests, no runtime dependencies, no trained weights included.
+118 tests, no runtime dependencies, no trained weights included.
 Session transcripts support two granularities: `window` (default, N turns per
 chunk) and `line` (one chunk per JSONL line, append-only with stable ids).
 They are indexed incrementally: file `(mtime, size)` signatures,

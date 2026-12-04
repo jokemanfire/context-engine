@@ -1,6 +1,6 @@
 """MCP (stdio, JSON-RPC 2.0) interface.
 
-Tools: context_search, context_assemble, context_compress, context_stats, context_sources.
+Tools: context_search, context_assemble, context_compress, context_stats, context_sources, context_feedback.
 Wire it into any MCP host:
 
     {"mcpServers": {"context-engine": {"command": "ctxe", "args": ["mcp", "-c", "context-engine.toml"]}}}
@@ -79,6 +79,28 @@ TOOLS = [
         "name": "context_stats",
         "description": "Index statistics: chunk counts and tokens by kind and by source class (static/dynamic).",
         "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "context_feedback",
+        "description": (
+            "Report which chunks of an assembled pack were used, cited, edited, or rejected. "
+            "Only recorded when the operator enabled [evolution] in the config; used to learn "
+            "per-kind ranking weights, never to rewrite memory or skills."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "pack_id": {"type": "string"},
+                "used_chunk_ids": {"type": "array", "items": {"type": "string"}},
+                "rejected_chunk_ids": {"type": "array", "items": {"type": "string"}},
+                "signal": {
+                    "type": "string",
+                    "enum": ["used", "cited", "edited", "rejected"],
+                    "default": "used",
+                },
+            },
+            "required": ["pack_id"],
+        },
     },
     {
         "name": "context_sources",
@@ -173,6 +195,17 @@ class McpServer:
             return compressed + "\n\n" + json.dumps(evaluate_compression(str(text), compressed))
         if name == "context_stats":
             return json.dumps(self.engine.stats(), ensure_ascii=False, indent=1)
+        if name == "context_feedback":
+            return json.dumps(
+                self.engine.record_feedback(
+                    str(args.get("pack_id", "")),
+                    used=args.get("used_chunk_ids") or args.get("used") or [],
+                    rejected=args.get("rejected_chunk_ids") or args.get("rejected") or [],
+                    signal=str(args.get("signal") or "used"),
+                ),
+                ensure_ascii=False,
+                indent=1,
+            )
         if name == "context_sources":
             return json.dumps(
                 {"sources": self.engine.sources_report()}, ensure_ascii=False, indent=1

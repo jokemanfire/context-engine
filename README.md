@@ -363,6 +363,32 @@ error: protected group skill:context-engineering needs 236 tokens, 15 left (budg
 要连 static 一起刷就再加 `auto_refresh_static = true`，而配置里一个 dynamic 源都没有时自动退回全量刷新。
 `POST /v1/reindex` 可以带 `classes` 只刷一类，`ctxe serve --watch` 默认也只刷 dynamic，`--watch-class` 覆盖。
 
+## 自进化（可选，默认关）
+
+引擎可以按反馈学习**每种上下文 kind 的排序权重**，但这是显式开启、范围很窄的功能：
+
+```toml
+[evolution]
+enabled = false          # 默认关：不记录、不学习、不提升
+min_samples = 20         # 少于这个样本数不允许 promote
+ema_alpha = 0.20         # 每步向目标权重靠拢的比例
+max_step = 0.20          # 单次 promote 每个权重最多变化 ±20%
+path = "~/.context-engine/evolution.json"   # 状态文件；不给就放索引缓存旁边
+```
+
+开启后：
+
+- `assemble` 返回的 pack 带 `pack_id`；调用方用 `POST /v1/feedback` 上报这次实际用了/引用了/改写了/否决了哪些 chunk（MCP 对应 `context_feedback`）。
+- `GET /v1/evolution` 看当前版本、样本数、权重和历史；`POST /v1/evolution/preview` 只算候选权重不生效；`POST /v1/evolution/promote` 显式提升，写入状态文件并把版本号 +1，保留最近 5 个旧版本可回滚。
+- 关掉时所有写接口返回 `409 EvolutionDisabled`，`pack_id` 为空，磁盘上不会出现状态文件。
+
+边界（故意的）：
+
+- 只动排序权重，**不改代码、不改 prompt、不写 MEMORY.md / SKILL.md**；
+- 反馈必须是外部信号（调用方实际用了什么），不是模型自评；
+- 每次提升都有样本数、版本与历史，不能静默漂移；
+- `min_samples` 与 `max_step` 限制单次数据的影响，避免一次反馈把排序带偏。
+
 ## 设计不变量
 
 1. **可溯源**：每个块都能回答「从哪个文件、哪一节来」。
@@ -401,7 +427,7 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 覆盖：IR 往返、分块、四类 source、排序、去重、预算、截断、持久化、HTTP、MCP 全链路、蒸馏数据、压缩指标；
 以及技能原子性、工具/资源解析与可用工具过滤、`ProtectionError`、`allow-overflow`、代码块保留与
 `verify_preservation` 零丢失校验。检索契约、实体关联、融合排序与插件加载。增量刷新：追加/修改/删除、
-自动刷新节流、行级 append-only、静态/动态源分类与过滤、按类增量刷新。共 102 个测试。
+自动刷新节流、行级 append-only、静态/动态源分类与过滤、按类增量刷新、可选自进化。共 118 个测试。
 
 ## 现状与边界
 
