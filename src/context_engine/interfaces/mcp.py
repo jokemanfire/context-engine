@@ -1,6 +1,6 @@
 """MCP (stdio, JSON-RPC 2.0) interface.
 
-Tools: context_search, context_assemble, context_compress, context_stats.
+Tools: context_search, context_assemble, context_compress, context_stats, context_sources.
 Wire it into any MCP host:
 
     {"mcpServers": {"context-engine": {"command": "ctxe", "args": ["mcp", "-c", "context-engine.toml"]}}}
@@ -32,6 +32,11 @@ TOOLS = [
                 "limit": {"type": "integer", "default": 8},
                 "kinds": {"type": "array", "items": {"type": "string"}},
                 "strategies": {"type": "array", "items": {"type": "string"}},
+                "classes": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["static", "dynamic"]},
+                    "description": "Restrict to static (operator-edited) or dynamic (runtime-changing) inputs.",
+                },
             },
             "required": ["query"],
         },
@@ -47,6 +52,11 @@ TOOLS = [
                 "kinds": {"type": "array", "items": {"type": "string"}},
                 "available_tools": {"type": "array", "items": {"type": "string"}},
                 "strategies": {"type": "array", "items": {"type": "string"}},
+                "classes": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["static", "dynamic"]},
+                    "description": "Restrict to static (operator-edited) or dynamic (runtime-changing) inputs.",
+                },
             },
             "required": ["query"],
         },
@@ -67,7 +77,15 @@ TOOLS = [
     },
     {
         "name": "context_stats",
-        "description": "Index statistics: chunk counts and tokens by kind.",
+        "description": "Index statistics: chunk counts and tokens by kind and by source class (static/dynamic).",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "context_sources",
+        "description": (
+            "List configured input sources with their class (static = only changes when an operator "
+            "edits it, dynamic = changes while the engine runs), indexed chunks, and tokens."
+        ),
         "inputSchema": {"type": "object", "properties": {}},
     },
 ]
@@ -131,6 +149,7 @@ class McpServer:
                 limit=int(args.get("limit", 8)),
                 kinds=args.get("kinds"),
                 strategies=args.get("strategies"),
+                classes=args.get("classes"),
             )
             return json.dumps([h.to_dict() for h in hits], ensure_ascii=False, indent=1)
         if name == "context_assemble":
@@ -140,6 +159,7 @@ class McpServer:
                 kinds=args.get("kinds"),
                 available_tools=args.get("available_tools"),
                 strategies=args.get("strategies"),
+                classes=args.get("classes"),
             )
             return bundle.render()
         if name == "context_compress":
@@ -153,6 +173,10 @@ class McpServer:
             return compressed + "\n\n" + json.dumps(evaluate_compression(str(text), compressed))
         if name == "context_stats":
             return json.dumps(self.engine.stats(), ensure_ascii=False, indent=1)
+        if name == "context_sources":
+            return json.dumps(
+                {"sources": self.engine.sources_report()}, ensure_ascii=False, indent=1
+            )
         raise ValueError(f"unknown tool: {name}")
 
     def _lines(self):

@@ -24,6 +24,42 @@ difference as `kind / scope / priority / provenance` metadata and share one rank
 one dedupe pass, one hard budget, one distillation path. Separate systems duplicate
 facts, each estimate tokens differently, and cannot be compressed as a whole.
 
+## Static vs dynamic sources
+
+Every source is one of two classes, and the class decides *when the index has to
+be rebuilt*, not how it is parsed:
+
+- **static** — changes only when an operator edits it: project docs, instruction
+  files, skill manuals. Index once; `refresh` only rescans files whose
+  `(mtime, size)` changed.
+- **dynamic** — changes while the engine runs: session logs that append and
+  memory files the agent rewrites. Needs a refresh (on demand, on an interval,
+  or on append); an append-only session only reads the new bytes.
+
+Adapters declare a default (`files` / `skills` are static; `memory` / `session` /
+`dsh_session` are dynamic), and a source can override it with
+`class = "static"` or `class = "dynamic"` in its `[[sources]]` entry; omitting it
+means `auto` (follow the adapter).
+
+The split is visible from outside:
+
+- `GET /v1/sources` (`ctxe sources`) carries `class`, `chunks` and `tokens` per
+  source, plus a `by_class` split.
+- `GET /v1/stats` (`ctxe stats`, MCP `context_stats`) adds `by_class` with
+  sources / chunks / tokens per class.
+- `search` and `assemble` take `classes` (HTTP also accepts `class`) to stay
+  inside one class, and the MCP server gained a `context_sources` tool.
+- Each chunk's `metadata` records `source_class` and `source_key`, so a pack
+  shows which lines are operator-owned rules and which came from runtime
+  content.
+
+Refresh follows the classes: with `auto_refresh = true`, a search rescans
+dynamic inputs only (static content changes when a human edits it); add
+`auto_refresh_static = true` to include them, and a stack with no dynamic source
+falls back to a full refresh. `POST /v1/reindex` accepts `classes`, and
+`ctxe serve --watch` refreshes dynamic inputs unless `--watch-class` says
+otherwise.
+
 ## Quick start
 
 ```bash
@@ -36,7 +72,7 @@ ctxe train --dataset data/ctx-sft.jsonl --dry-run
 
 ## Status
 
-80 tests, no runtime dependencies, no trained weights included.
+102 tests, no runtime dependencies, no trained weights included.
 Session transcripts support two granularities: `window` (default, N turns per
 chunk) and `line` (one chunk per JSONL line, append-only with stable ids).
 They are indexed incrementally: file `(mtime, size)` signatures,
@@ -74,7 +110,7 @@ context.
 
 The other direction is to mount the engine as an MCP server for DSH agents
 (`ctxe mcp`), which exposes `context_search`, `context_assemble`,
-`context_compress` and `context_stats`. The preset indexes DSH's assets; the
+`context_compress`, `context_stats` and `context_sources`. The preset indexes DSH's assets; the
 MCP server lets an agent ask for a cited pack on demand. Out of scope: changing
 DSH's assembly or compaction, write-back, or importing its context plugins —
 this repository keeps one intermediate representation and one assembler.

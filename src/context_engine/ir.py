@@ -24,6 +24,21 @@ class Fidelity(str, Enum):
     COMPRESSIBLE = "compressible"  # prose, transcripts, background docs
 
 
+class SourceClass(str, Enum):
+    """Whether a source changes while the engine runs.
+
+    ``STATIC`` content only changes when an operator edits it (project docs,
+    instruction files, skill manuals): one index is enough, and a running engine
+    never has to poll it. ``DYNAMIC`` content changes on its own (session logs
+    that append, memory files the agent rewrites): a pack served long after
+    indexing may be stale, so the caller decides when to refresh and can tell
+    the two apart in ``/v1/sources`` and ``stats.by_class``.
+    """
+
+    STATIC = "static"
+    DYNAMIC = "dynamic"
+
+
 class Kind(str, Enum):
     INSTRUCTION = "instruction"
     MEMORY = "memory"

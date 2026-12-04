@@ -33,12 +33,24 @@ role in the prompt justifies a new kind.
 
 ## 2. Sources are adapters, not subsystems
 
-| Adapter | Input | Chunking rule |
-|---|---|---|
-| `memory` | `MEMORY.md`, `USER.md`, `memory/*.md` | markdown headings, packed to 1600 chars |
-| `skills` | `**/SKILL.md` | frontmatter contract + index card + exact heading sections |
-| `session` | `*.jsonl` | windows of N turns / 2400 chars |
-| `files` | any text tree | markdown headings, extension + skip-dir filters |
+| Adapter | Class | Input | Chunking rule |
+|---|---|---|---|
+| `memory` | dynamic | `MEMORY.md`, `USER.md`, `memory/*.md` | markdown headings, packed to 1600 chars |
+| `skills` | static | `**/SKILL.md` | frontmatter contract + index card + exact heading sections |
+| `session` | dynamic | `*.jsonl` | windows of N turns / 2400 chars |
+| `files` | static | any text tree | markdown headings, extension + skip-dir filters |
+
+The class answers "does this change while the engine runs?". Static inputs are
+operator-edited (docs, instructions, skill manuals): indexing once is enough.
+Dynamic inputs change on their own (session logs append, the agent rewrites
+memory files), so a long-lived process refreshes them. An adapter declares a
+default, and a `[[sources]]` entry can override it with `class = "static"` or
+`class = "dynamic"` (`auto`, the default, follows the adapter).
+
+Chunks carry `metadata.source_class` and `metadata.source_key` (the spec that
+produced them), which is what `stats.by_class`, `/v1/sources`, `ctxe sources` and
+the `classes` filter on `search` / `assemble` read. The classes do not change
+ranking or fidelity: they only say where freshness comes from.
 
 ### Skill contract
 
@@ -129,8 +141,15 @@ chunks for deleted files. Chunks from untouched files keep their identity.
 Two triggers:
 
 - `[engine] auto_refresh = true` + `refresh_interval_seconds`: `search()` refreshes
-  before ranking, throttled by monotonic time;
-- explicit `ctxe serve --watch` loop or `POST /v1/reindex` under the server lock.
+  before ranking, throttled by monotonic time. It scans dynamic sources only;
+  `auto_refresh_static = true` includes static ones, and a stack with no dynamic
+  source falls back to a full refresh so an edit is never invisible;
+- explicit `ctxe serve --watch` loop (`--watch-class` to pick classes) or
+  `POST /v1/reindex` (`classes` in the body) under the server lock.
+
+A scoped refresh only advances the signatures of the paths it actually scanned,
+and it skips the on-disk cache write: the cache signature describes the whole
+index, so a partial scan must not claim the skipped edits are current.
 
 Refresh granularity is a file, but session chunks have two storage granularities:
 

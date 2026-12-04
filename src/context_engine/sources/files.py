@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterable
 
-from ..ir import ContextChunk, Kind, Provenance
+from ..ir import ContextChunk, Kind, Provenance, SourceClass
 from .base import Source, read_text, split_markdown
 
 _SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", "target", ".ctxe"}
@@ -13,6 +13,7 @@ _SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "b
 
 class FilesSource(Source):
     type = "files"
+    source_class = SourceClass.STATIC
 
     def _exts(self) -> set[str]:
         return set(self.spec.options.get("extensions", [".md", ".txt", ".rst"]))

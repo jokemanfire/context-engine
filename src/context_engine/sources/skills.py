@@ -21,7 +21,7 @@ import re
 from pathlib import Path
 from typing import Any, Iterable
 
-from ..ir import ContextChunk, Fidelity, Kind, Provenance
+from ..ir import ContextChunk, Fidelity, Kind, Provenance, SourceClass
 from .base import Source, read_text, split_markdown
 
 REQUIRED_FIELDS = ("name", "description")
@@ -130,6 +130,7 @@ def extract_contract(meta: dict[str, Any], body: str, skill_file: Path) -> dict[
 
 class SkillsSource(Source):
     type = "skills"
+    source_class = SourceClass.STATIC
 
     def candidate_files(self) -> list[Path]:
         files: list[Path] = []

@@ -94,7 +94,9 @@ class McpTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         responses = {r["id"]: r for r in (json.loads(line) for line in proc.stdout.splitlines() if line.strip())}
         self.assertEqual(responses[1]["result"]["serverInfo"]["name"], "context-engine")
-        self.assertEqual(len(responses[2]["result"]["tools"]), 4)
+        tool_names = {t["name"] for t in responses[2]["result"]["tools"]}
+        self.assertEqual(len(tool_names), 5)
+        self.assertIn("context_sources", tool_names)
         hits = json.loads(responses[3]["result"]["content"][0]["text"])
         self.assertEqual(len(hits), 2)
         stats = json.loads(responses[4]["result"]["content"][0]["text"])

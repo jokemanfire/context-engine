@@ -174,23 +174,39 @@ class ContextAPI:
                 "configured": self.engine.config.retrieval.to_dict(),
             }
         if path == "/v1/sources":
-            return 200, {"sources": [s.to_dict() for s in self.engine.sources]}
+            rows = self.engine.sources_report()
+            return 200, {
+                "sources": rows,
+                "by_class": {
+                    c: [r for r in rows if r["class"] == c] for c in ("static", "dynamic")
+                },
+            }
         if path == "/v1/reindex":
-            with self.lock:
-                report = self.engine.refresh(force=True)
+            payload = body if method == "POST" else query
+            classes = payload.get("class") or payload.get("classes") if isinstance(payload, dict) else None
+            try:
+                with self.lock:
+                    report = self.engine.refresh(force=True, classes=classes)
+            except ValueError as exc:
+                raise BadRequest(str(exc)) from exc
             return 200, {"status": "reindexed", **report}
         if path == "/v1/search":
             payload = body if method == "POST" else query
             q = str(payload.get("q") or payload.get("query") or "")
             limit = _int(payload, "limit", "k", default=8, minimum=1, maximum=200)
             kinds = payload.get("kind") or payload.get("kinds")
-            hits = self.engine.search(
-                q,
-                limit=limit,
-                kinds=kinds,
-                scope=payload.get("scope"),
-                strategies=payload.get("strategies") or payload.get("strategy"),
-            )
+            classes = payload.get("class") or payload.get("classes")
+            try:
+                hits = self.engine.search(
+                    q,
+                    limit=limit,
+                    kinds=kinds,
+                    scope=payload.get("scope"),
+                    strategies=payload.get("strategies") or payload.get("strategy"),
+                    classes=classes,
+                )
+            except ValueError as exc:
+                raise BadRequest(str(exc)) from exc
             return 200, {"query": q, "hits": [h.to_dict() for h in hits]}
         if path == "/v1/assemble":
             if self.slots is not None and not self.slots.acquire(blocking=False):
@@ -234,18 +250,22 @@ class ContextAPI:
     # -- CPU-bound handlers ----------------------------------------------
     def _assemble(self, body: dict) -> tuple[int, dict]:
         q = str(body.get("query") or "")
-        bundle = self.engine.assemble(
-            q,
-            budget_tokens=(
-                _int(body, "budget", "budget_tokens", default=800, minimum=1, maximum=1_000_000)
-                if (body.get("budget") is not None or body.get("budget_tokens") is not None)
-                else None
-            ),
-            kinds=body.get("kinds") or body.get("kind"),
-            scope=body.get("scope"),
-            available_tools=body.get("available_tools"),
-            strategies=body.get("strategies"),
-        )
+        try:
+            bundle = self.engine.assemble(
+                q,
+                budget_tokens=(
+                    _int(body, "budget", "budget_tokens", default=800, minimum=1, maximum=1_000_000)
+                    if (body.get("budget") is not None or body.get("budget_tokens") is not None)
+                    else None
+                ),
+                kinds=body.get("kinds") or body.get("kind"),
+                scope=body.get("scope"),
+                available_tools=body.get("available_tools"),
+                strategies=body.get("strategies"),
+                classes=body.get("classes") or body.get("class"),
+            )
+        except ValueError as exc:
+            raise BadRequest(str(exc)) from exc
         fmt = body.get("format", "text")
         if fmt == "json":
             return 200, bundle.to_dict()
