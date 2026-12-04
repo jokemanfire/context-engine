@@ -358,6 +358,10 @@ error: protected group skill:context-engineering needs 236 tokens, 15 left (budg
 - `search` / `assemble` 支持 `classes`（HTTP 也认 `class`），只从某一类里取；MCP 新增 `context_sources` 工具。
 - 每个 chunk 的 `metadata` 带 `source_class` 与 `source_key`，pack 里能直接分清哪条是静态规则、哪条是运行时内容。
 
+刷新也跟着分类走：`auto_refresh = true` 时只在检索前重扫 dynamic 源（static 是人改的，不必每次查都扫）；
+要连 static 一起刷就再加 `auto_refresh_static = true`，而配置里一个 dynamic 源都没有时自动退回全量刷新。
+`POST /v1/reindex` 可以带 `classes` 只刷一类，`ctxe serve --watch` 默认也只刷 dynamic，`--watch-class` 覆盖。
+
 ## 设计不变量
 
 1. **可溯源**：每个块都能回答「从哪个文件、哪一节来」。
@@ -396,7 +400,7 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 覆盖：IR 往返、分块、四类 source、排序、去重、预算、截断、持久化、HTTP、MCP 全链路、蒸馏数据、压缩指标；
 以及技能原子性、工具/资源解析与可用工具过滤、`ProtectionError`、`allow-overflow`、代码块保留与
 `verify_preservation` 零丢失校验。检索契约、实体关联、融合排序与插件加载。增量刷新：追加/修改/删除、
-自动刷新节流、行级 append-only、静态/动态源分类与过滤。共 93 个测试。
+自动刷新节流、行级 append-only、静态/动态源分类与过滤、按类增量刷新。共 102 个测试。
 
 ## 现状与边界
 

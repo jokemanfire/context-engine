@@ -110,6 +110,11 @@ class EngineConfig:
     mix: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_MIX))
     retrieval: RetrievalConfig = field(default_factory=RetrievalConfig)
     auto_refresh: bool = False
+    #: When true, the automatic refresh also rescans static sources. Off by
+    #: default: static content only changes when an operator edits it, so a
+    #: search-time rescan of it is wasted work (a stack with no dynamic source
+    #: still refreshes everything).
+    auto_refresh_static: bool = False
     refresh_interval_seconds: float = 2.0
     #: Optional SQLite file that caches the last published chunk list, so a
     #: restart only rescans files whose (mtime, size) changed.
@@ -123,6 +128,8 @@ class EngineConfig:
                 setattr(cfg, key, float(data[key]) if key != "budget_tokens" else int(data[key]))
         if "auto_refresh" in data:
             cfg.auto_refresh = bool(data["auto_refresh"])
+        if "auto_refresh_static" in data:
+            cfg.auto_refresh_static = bool(data["auto_refresh_static"])
         if "refresh_interval_seconds" in data:
             cfg.refresh_interval_seconds = float(data["refresh_interval_seconds"])
         if data.get("cache_path"):
@@ -144,6 +151,7 @@ class EngineConfig:
             "mix": self.mix,
             "retrieval": self.retrieval.to_dict(),
             "auto_refresh": self.auto_refresh,
+            "auto_refresh_static": self.auto_refresh_static,
             "refresh_interval_seconds": self.refresh_interval_seconds,
             **({"cache_path": self.cache_path} if self.cache_path else {}),
         }
@@ -193,6 +201,7 @@ class Config:
             f"dup_threshold = {self.engine.dup_threshold:.2f}",
             f"half_life_days = {self.engine.half_life_days:.1f}",
             f"auto_refresh = {'true' if self.engine.auto_refresh else 'false'}",
+            f"auto_refresh_static = {'true' if self.engine.auto_refresh_static else 'false'}",
             f"refresh_interval_seconds = {self.engine.refresh_interval_seconds:.1f}",
             *([f'cache_path = "{_esc(self.engine.cache_path)}"'] if self.engine.cache_path else []),
             "",

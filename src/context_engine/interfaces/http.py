@@ -182,8 +182,13 @@ class ContextAPI:
                 },
             }
         if path == "/v1/reindex":
-            with self.lock:
-                report = self.engine.refresh(force=True)
+            payload = body if method == "POST" else query
+            classes = payload.get("class") or payload.get("classes") if isinstance(payload, dict) else None
+            try:
+                with self.lock:
+                    report = self.engine.refresh(force=True, classes=classes)
+            except ValueError as exc:
+                raise BadRequest(str(exc)) from exc
             return 200, {"status": "reindexed", **report}
         if path == "/v1/search":
             payload = body if method == "POST" else query
