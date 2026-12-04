@@ -141,8 +141,15 @@ chunks for deleted files. Chunks from untouched files keep their identity.
 Two triggers:
 
 - `[engine] auto_refresh = true` + `refresh_interval_seconds`: `search()` refreshes
-  before ranking, throttled by monotonic time;
-- explicit `ctxe serve --watch` loop or `POST /v1/reindex` under the server lock.
+  before ranking, throttled by monotonic time. It scans dynamic sources only;
+  `auto_refresh_static = true` includes static ones, and a stack with no dynamic
+  source falls back to a full refresh so an edit is never invisible;
+- explicit `ctxe serve --watch` loop (`--watch-class` to pick classes) or
+  `POST /v1/reindex` (`classes` in the body) under the server lock.
+
+A scoped refresh only advances the signatures of the paths it actually scanned,
+and it skips the on-disk cache write: the cache signature describes the whole
+index, so a partial scan must not claim the skipped edits are current.
 
 Refresh granularity is a file, but session chunks have two storage granularities:
 

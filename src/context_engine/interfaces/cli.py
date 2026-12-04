@@ -274,9 +274,11 @@ def cmd_train(args: argparse.Namespace) -> int:
 def cmd_serve(args: argparse.Namespace) -> int:
     engine = _engine(args)
     if args.watch:
+        watch_classes = args.watch_class or engine._auto_refresh_classes()
+
         def loop() -> None:
             while True:
-                report = engine.refresh(force=True)
+                report = engine.refresh(force=True, classes=watch_classes)
                 if report.get("changed"):
                     print(
                         f"context-engine: refreshed {report['changed']} file(s), "
@@ -438,6 +440,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, default=8787)
     p.add_argument("--watch", action="store_true", help="incrementally re-index changed files")
     p.add_argument("--watch-interval", type=float, default=2.0)
+    p.add_argument(
+        "--watch-class",
+        action="append",
+        choices=["static", "dynamic"],
+        help="source class the watch loop rescans (default: only dynamic inputs)",
+    )
     p.add_argument(
         "--token",
         default=None,

@@ -53,6 +53,13 @@ The split is visible from outside:
   shows which lines are operator-owned rules and which came from runtime
   content.
 
+Refresh follows the classes: with `auto_refresh = true`, a search rescans
+dynamic inputs only (static content changes when a human edits it); add
+`auto_refresh_static = true` to include them, and a stack with no dynamic source
+falls back to a full refresh. `POST /v1/reindex` accepts `classes`, and
+`ctxe serve --watch` refreshes dynamic inputs unless `--watch-class` says
+otherwise.
+
 ## Quick start
 
 ```bash
@@ -65,7 +72,7 @@ ctxe train --dataset data/ctx-sft.jsonl --dry-run
 
 ## Status
 
-93 tests, no runtime dependencies, no trained weights included.
+102 tests, no runtime dependencies, no trained weights included.
 Session transcripts support two granularities: `window` (default, N turns per
 chunk) and `line` (one chunk per JSONL line, append-only with stable ids).
 They are indexed incrementally: file `(mtime, size)` signatures,

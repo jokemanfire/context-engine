@@ -226,16 +226,29 @@ class ContextEngine:
                 key = str(path)
                 signature[key] = (stat.st_mtime, stat.st_size)
                 self._file_sources[key] = source
+                # Keep identities for paths that disappear: a scoped refresh
+                # still has to tell whether a deleted file was static or
+                # dynamic in order to decide if it is in scope.
                 self._file_identity[key] = identity
         return signature
 
-    def refresh(self, force: bool = False) -> dict:
+    def refresh(self, force: bool = False, classes: Sequence[str] | str | None = None) -> dict:
         """Incrementally re-scan changed files.
 
         Session transcripts grow every turn; re-reading only files whose
         (mtime, size) changed keeps a long conversation cheap to re-index. Chunks
         from a changed path are replaced; everything else is untouched.
+
+        ``classes`` narrows the scan to ``static`` or ``dynamic`` sources. A
+        scoped refresh leaves files outside the scope (and their recorded
+        signatures) alone, so their pending changes are picked up by a later
+        full refresh instead of being silently marked current; for the same
+        reason it does not rewrite the on-disk cache, whose signature must
+        describe the whole index.
         """
+        wanted_classes = _as_classes(classes)
+        scoped = wanted_classes is not None
+
         if not self.chunks:
             self.index()
             return {"changed": 0, "chunks": len(self.chunks), "full": True}
@@ -245,11 +258,23 @@ class ContextEngine:
         self._last_refresh = now
 
         new_signature = self._compute_signature()
-        changed = {p for p, sig in new_signature.items() if self._signature.get(p) != sig}
-        removed = set(self._signature) - set(new_signature)
+
+        def in_scope(path: str) -> bool:
+            if not scoped:
+                return True
+            identity = self._file_identity.get(path)
+            return identity is not None and identity[0].value in wanted_classes
+
+        changed = {
+            p for p, sig in new_signature.items() if in_scope(p) and self._signature.get(p) != sig
+        }
+        removed = {p for p in self._signature if in_scope(p) and p not in new_signature}
         touched = changed | removed
         if not touched:
-            self._signature = new_signature
+            if not scoped:
+                self._signature = new_signature
+            else:
+                self._signature.update({p: new_signature[p] for p in new_signature if in_scope(p)})
             return {"changed": 0, "chunks": len(self.chunks)}
 
         fresh: list[ContextChunk] = []
@@ -289,19 +314,29 @@ class ContextEngine:
         merged.sort(key=lambda c: (c.kind.value, c.title))
         self.chunks = merged
         self._version += 1
-        self._signature = new_signature
+        if scoped:
+            # Only the paths this call actually considered become current.
+            self._signature.update({p: new_signature[p] for p in changed})
+            for path in removed:
+                self._signature.pop(path, None)
+        else:
+            self._signature = new_signature
         self.indexed_at = time.time()
         self._pipelines.clear()
         for path, sig in new_signature.items():
             if path in replaced:
                 self._offsets[path] = sig[1]
-        self._save_cache(new_signature)
-        return {
+        if not scoped:
+            self._save_cache(new_signature)
+        report = {
             "changed": len(changed),
             "appended": appended,
             "removed": len(removed),
             "chunks": len(self.chunks),
         }
+        if scoped:
+            report["scoped"] = sorted(wanted_classes or ())
+        return report
 
     def ensure_index(self) -> list[ContextChunk]:
         if self.chunks:
@@ -401,6 +436,19 @@ class ContextEngine:
             "config": self.config.to_dict(),
         }
 
+    def _auto_refresh_classes(self) -> str | None:
+        """Auto-refresh rescans dynamic inputs only, unless asked otherwise.
+
+        Static inputs are operator-edited; rescanning them on every search buys
+        nothing. A stack with no dynamic source at all keeps the old
+        whole-index refresh, since nothing else would ever pick up an edit.
+        """
+        if self.config.auto_refresh_static:
+            return None
+        if any(klass is SourceClass.DYNAMIC for klass, _ in self._identities):
+            return SourceClass.DYNAMIC.value
+        return None
+
     # -- retrieval --------------------------------------------------------
     def search(
         self,
@@ -414,7 +462,7 @@ class ContextEngine:
     ) -> list[PackedChunk]:
         self.ensure_index()
         if self.config.auto_refresh:
-            self.refresh()
+            self.refresh(classes=self._auto_refresh_classes())
         wanted = _as_kinds(kinds)
         wanted_classes = _as_classes(classes)
         # One snapshot for the pool and the pipeline: a concurrent refresh must
