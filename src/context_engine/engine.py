@@ -7,12 +7,20 @@ import json
 import sqlite3
 import threading
 import time
+import uuid
+from collections import OrderedDict
 from pathlib import Path
 from typing import Iterable, Sequence
 
 from .config import Config, EngineConfig, SourceSpec
 from .dedup import dedupe
 from .errors import ProtectionError
+from .evolution import (
+    EvolutionConfig,
+    EvolutionDisabled,
+    EvolutionError,
+    EvolutionStore,
+)
 from .ir import ContextBundle, ContextChunk, Fidelity, Kind, PackedChunk, SourceClass
 from .rank import Ranker
 from .retrieval import RetrievalConfig, RetrievalHit, build_factories, build_pipeline
@@ -45,10 +53,28 @@ def _as_classes(classes: Sequence[str] | str | None) -> set[str] | None:
 
 
 class ContextEngine:
-    def __init__(self, sources: Iterable[SourceSpec] | None = None, config: EngineConfig | None = None):
+    def __init__(
+        self,
+        sources: Iterable[SourceSpec] | None = None,
+        config: EngineConfig | None = None,
+        evolution: EvolutionConfig | None = None,
+    ):
         self.sources = list(sources or [])
         self.config = config or EngineConfig()
-        self.ranker = Ranker(self.config.kind_weights, self.config.mix, self.config.half_life_days)
+        self.evolution_config = evolution or EvolutionConfig()
+        # Evolution is opt-in: the store only exists when the operator enables
+        # it, and its promoted weights seed the ranker at startup.
+        self.evolution: EvolutionStore | None = None
+        weights = dict(self.config.kind_weights)
+        if self.evolution_config.enabled:
+            evo_cfg = EvolutionConfig.from_dict(
+                {**self.evolution_config.to_dict(), "path": self._evolution_path()}
+            )
+            self.evolution = EvolutionStore(evo_cfg, self.config.kind_weights)
+            weights.update(self.evolution.state.kind_weights)
+        self._packs: "OrderedDict[str, dict]" = OrderedDict()
+        self._pack_limit = 256
+        self.ranker = Ranker(weights, self.config.mix, self.config.half_life_days)
         self.factories = build_factories(self.config.retrieval.plugins)
         self._pipelines: dict[tuple[tuple[str, ...], int], object] = {}
         # Bumped by every publish so a pipeline built against an older chunk
@@ -76,7 +102,58 @@ class ContextEngine:
 
     @classmethod
     def from_config(cls, cfg: Config) -> "ContextEngine":
-        return cls(cfg.sources, cfg.engine)
+        return cls(cfg.sources, cfg.engine, cfg.evolution)
+
+    def _evolution_path(self) -> str:
+        if self.evolution_config.path:
+            return self.evolution_config.path
+        if self.config.cache_path:
+            return str(Path(self.config.cache_path).expanduser().parent / "evolution.json")
+        return str(Path.home() / ".context-engine" / "evolution.json")
+
+    # -- self-evolution (opt-in) -----------------------------------------
+    def _remember_pack(self, bundle: ContextBundle) -> None:
+        kinds = {item.chunk.id: item.chunk.kind.value for item in bundle.chunks}
+        self._packs[bundle.pack_id] = {
+            "id": bundle.pack_id,
+            "query": bundle.query,
+            "chunks": kinds,
+            "ts": time.time(),
+        }
+        while len(self._packs) > self._pack_limit:
+            self._packs.popitem(last=False)
+
+    def record_feedback(
+        self,
+        pack_id: str,
+        used: Sequence[str] | None = None,
+        rejected: Sequence[str] | None = None,
+        signal: str = "used",
+    ) -> dict:
+        if self.evolution is None:
+            raise EvolutionDisabled("evolution is disabled ([evolution] enabled = false)")
+        pack = self._packs.get(pack_id)
+        if pack is None:
+            raise EvolutionError(f"unknown pack id: {pack_id}")
+        return self.evolution.record(pack, used or [], rejected or [], signal)
+
+    def evolution_snapshot(self) -> dict:
+        if self.evolution is None:
+            return {"enabled": False, "version": 0, "samples": 0, "kind_weights": {}}
+        return self.evolution.snapshot()
+
+    def evolution_preview(self) -> dict:
+        if self.evolution is None:
+            raise EvolutionDisabled("evolution is disabled ([evolution] enabled = false)")
+        return self.evolution.preview()
+
+    def evolution_promote(self) -> dict:
+        if self.evolution is None:
+            raise EvolutionDisabled("evolution is disabled ([evolution] enabled = false)")
+        result = self.evolution.promote()
+        weights = {**self.config.kind_weights, **result["kind_weights"]}
+        self.ranker = Ranker(weights, self.config.mix, self.config.half_life_days)
+        return result
 
     # -- indexing ---------------------------------------------------------
     def _build_sources(self) -> None:
@@ -441,6 +518,7 @@ class ContextEngine:
             "total_tokens": sum(tokens.values()),
             "retrieval": {**self.config.retrieval.to_dict(), "available": self.available_retrievers()},
             "indexed_at": self.indexed_at,
+            "evolution": self.evolution_snapshot(),
             "config": self.config.to_dict(),
         }
 
@@ -609,6 +687,9 @@ class ContextEngine:
 
         bundle.used_tokens = min(budget, used)
         bundle.by_class = self._class_totals(bundle.chunks)
+        if self.evolution is not None:
+            bundle.pack_id = uuid.uuid4().hex
+            self._remember_pack(bundle)
         if bundle.violations and on_protected_overflow == "raise":
             raise ProtectionError("; ".join(bundle.violations) + f" (budget={budget})")
         return bundle

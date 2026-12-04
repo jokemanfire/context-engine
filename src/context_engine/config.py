@@ -12,6 +12,7 @@ try:  # Python >= 3.11
 except ModuleNotFoundError:  # pragma: no cover - Python 3.10
     import tomli as tomllib  # type: ignore[no-redef]
 
+from .evolution import EvolutionConfig
 from .ir import SourceClass
 from .rank import DEFAULT_KIND_WEIGHTS, DEFAULT_MIX
 from .retrieval import RetrievalConfig
@@ -161,6 +162,9 @@ class EngineConfig:
 class Config:
     sources: list[SourceSpec] = field(default_factory=list)
     engine: EngineConfig = field(default_factory=EngineConfig)
+    #: Opt-in self-evolution of the ranker's per-kind weights. Disabled by
+    #: default; nothing is learned or promoted until `enabled = true`.
+    evolution: EvolutionConfig = field(default_factory=EvolutionConfig)
     name: str = "context-engine"
     path: str | None = None
 
@@ -188,7 +192,16 @@ class Config:
         engine = EngineConfig.from_dict(data.get("engine", {}))
         if isinstance(data.get("retrieval"), dict):
             engine.retrieval = RetrievalConfig.from_dict(data["retrieval"])
-        return cls(sources=sources, engine=engine, name=data.get("name", "context-engine"), path=path)
+        evolution = EvolutionConfig.from_dict(data.get("evolution") or {})
+        if evolution.path and base is not None:
+            evolution.path = _rebase(evolution.path, base)
+        return cls(
+            sources=sources,
+            engine=engine,
+            evolution=evolution,
+            name=data.get("name", "context-engine"),
+            path=path,
+        )
 
     def to_toml(self) -> str:
         lines = [
@@ -227,6 +240,14 @@ class Config:
             lines.append("[retrieval.weights]")
             for name, weight in self.engine.retrieval.weights.items():
                 lines.append(f"{name} = {float(weight):.2f}")
+        lines.append("")
+        lines.append("[evolution]")
+        lines.append(f"enabled = {'true' if self.evolution.enabled else 'false'}")
+        lines.append(f"min_samples = {int(self.evolution.min_samples)}")
+        lines.append(f"ema_alpha = {self.evolution.ema_alpha:.2f}")
+        lines.append(f"max_step = {self.evolution.max_step:.2f}")
+        if self.evolution.path:
+            lines.append(f'path = "{_esc(self.evolution.path)}"')
         lines.append("")
         for spec in self.sources:
             lines.append(spec.to_toml())

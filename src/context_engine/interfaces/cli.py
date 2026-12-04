@@ -18,6 +18,7 @@ from ..distill.integrity import verify_preservation
 from ..errors import ProtectionError
 from ..distill.train import train as train_model
 from ..engine import ContextEngine
+from ..evolution import EvolutionDisabled, EvolutionError
 from ..ir import Kind
 from ..tokenizer import count_tokens
 from . import http as http_api
@@ -112,6 +113,22 @@ def cmd_retrievers(args: argparse.Namespace) -> int:
 
 def cmd_stats(args: argparse.Namespace) -> int:
     _print(_engine(args).stats())
+    return 0
+
+
+def cmd_evolution(args: argparse.Namespace) -> int:
+    engine = _engine(args)
+    try:
+        if args.promote:
+            payload = engine.evolution_promote()
+        elif args.preview:
+            payload = engine.evolution_preview()
+        else:
+            payload = engine.evolution_snapshot()
+    except (EvolutionDisabled, EvolutionError) as exc:
+        print(f"evolution: {exc}", file=sys.stderr)
+        return 2
+    _print(payload)
     return 0
 
 
@@ -349,6 +366,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("stats", parents=[_common()], help="index statistics")
     p.set_defaults(func=cmd_stats)
+
+    p = sub.add_parser(
+        "evolution",
+        parents=[_common()],
+        help="opt-in self-evolution: show state, preview, or promote learned weights",
+    )
+    p.add_argument("--preview", action="store_true", help="compute candidate weights without applying")
+    p.add_argument("--promote", action="store_true", help="apply candidate weights and bump the version")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_evolution)
 
     p = sub.add_parser("retrievers", parents=[_common()], help="list retrieval strategies and fusion config")
     p.set_defaults(func=cmd_retrievers)

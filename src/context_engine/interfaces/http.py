@@ -30,6 +30,7 @@ from ..distill.dataset import auto_queries, build_records
 from ..distill.evaluate import evaluate_compression
 from ..engine import ContextEngine
 from ..errors import ProtectionError
+from ..evolution import EvolutionDisabled, EvolutionError
 
 MAX_BODY = 2_000_000
 
@@ -46,6 +47,10 @@ ROUTES: dict[str, frozenset[str]] = {
     "/v1/reindex": frozenset({"POST"}),
     "/metrics": frozenset({"GET"}),
     "/v1/distill/dataset": frozenset({"POST"}),
+    "/v1/feedback": frozenset({"POST"}),
+    "/v1/evolution": frozenset({"GET"}),
+    "/v1/evolution/preview": frozenset({"POST"}),
+    "/v1/evolution/promote": frozenset({"POST"}),
 }
 
 #: Unauthenticated even when a token is configured: probes must not need secrets.
@@ -238,6 +243,40 @@ class ContextAPI:
                 )
             )
             return 200, {"records": records, "count": len(records)}
+        if path == "/v1/evolution":
+            return 200, self.engine.evolution_snapshot()
+        if path in ("/v1/evolution/preview", "/v1/evolution/promote"):
+            try:
+                result = (
+                    self.engine.evolution_preview()
+                    if path.endswith("preview")
+                    else self.engine.evolution_promote()
+                )
+            except EvolutionDisabled as exc:
+                return 409, {"error": str(exc), "type": "EvolutionDisabled"}
+            except EvolutionError as exc:
+                return 409, {"error": str(exc), "type": "EvolutionError"}
+            return 200, result
+        if path == "/v1/feedback":
+            pack_id = str(body.get("pack_id") or "")
+            used = body.get("used_chunk_ids") or body.get("used") or []
+            rejected = body.get("rejected_chunk_ids") or body.get("rejected") or []
+            if not pack_id:
+                raise BadRequest("pack_id is required")
+            if not isinstance(used, list) or not isinstance(rejected, list):
+                raise BadRequest("used_chunk_ids and rejected_chunk_ids must be arrays")
+            try:
+                result = self.engine.record_feedback(
+                    pack_id,
+                    used=[str(cid) for cid in used],
+                    rejected=[str(cid) for cid in rejected],
+                    signal=str(body.get("signal") or "used"),
+                )
+            except EvolutionDisabled as exc:
+                return 409, {"error": str(exc), "type": "EvolutionDisabled"}
+            except EvolutionError as exc:
+                return 400, {"error": str(exc), "type": "EvolutionError"}
+            return 200, result
         if path.startswith("/v1/chunks/"):
             cid = path.rsplit("/", 1)[-1]
             for chunk in self.engine.ensure_index():

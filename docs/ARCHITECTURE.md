@@ -164,7 +164,20 @@ Refresh granularity is a file, but session chunks have two storage granularities
 `line` is for audit-grade recall and very long transcripts; `window` is for prompt
 assembly where surrounding turns matter.
 
-## 7. Failure modes
+## 7. Self-evolution (opt-in)
+
+`[evolution] enabled = true` turns on a feedback loop over assembled packs:
+`assemble` attaches a `pack_id`, callers report used/cited/edited/rejected
+chunks, and the store keeps the events plus a versioned `kind_weights` state.
+`preview` computes a candidate without writing; `promote` applies it, bumps the
+version, and keeps the previous versions for rollback. The ranker is rebuilt
+from the stored weights at startup, so a promoted policy survives restarts.
+
+Scope is intentionally tiny: only per-kind prior weights move. The loop never
+edits code, prompts, memory files or skills, and every promotion is gated by
+`min_samples`, clamped by `max_step`, and recorded with its evidence.
+
+## 8. Failure modes
 
 - Missing paths are skipped, not fatal.
 - Unreadable / huge (>1 MB) files are skipped by the adapters.
