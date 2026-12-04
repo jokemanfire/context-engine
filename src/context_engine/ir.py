@@ -183,6 +183,10 @@ class ContextBundle:
     budget_tokens: int = 2000
     used_tokens: int = 0
     dropped: list[dict[str, Any]] = field(default_factory=list)
+    #: Chunk count and token cost per source class (`static` / `dynamic`), so a
+    #: caller can see how much of the budget is operator-owned context and how
+    #: much is runtime content that may be fresher or staler than it looks.
+    by_class: dict[str, dict[str, int]] = field(default_factory=dict)
     violations: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     truncated: bool = False
@@ -230,6 +234,7 @@ class ContextBundle:
             "violations": self.violations,
             "warnings": self.warnings,
             "truncated": self.truncated,
+            "by_class": self.by_class,
             "chunks": [p.to_dict() for p in self.chunks],
             "text": self.render(),
         }

@@ -52,6 +52,8 @@ The split is visible from outside:
 - Each chunk's `metadata` records `source_class` and `source_key`, so a pack
   shows which lines are operator-owned rules and which came from runtime
   content.
+- An assembled pack carries `by_class`: how many chunks and tokens it spent on
+  static vs dynamic input (in `/v1/assemble` JSON and text responses).
 
 Refresh follows the classes: with `auto_refresh = true`, a search rescans
 dynamic inputs only (static content changes when a human edits it); add

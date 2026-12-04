@@ -276,6 +276,7 @@ class ContextAPI:
             "used_tokens": bundle.used_tokens,
             "budget_tokens": bundle.budget_tokens,
             "chunks": len(bundle.chunks),
+            "by_class": bundle.by_class,
         }
 
     def _compress(self, body: dict) -> tuple[int, dict]:

@@ -357,6 +357,7 @@ error: protected group skill:context-engineering needs 236 tokens, 15 left (budg
 - `GET /v1/stats`（`ctxe stats`、MCP `context_stats`）多一个 `by_class`：每类的源数 / 块数 / token 数。
 - `search` / `assemble` 支持 `classes`（HTTP 也认 `class`），只从某一类里取；MCP 新增 `context_sources` 工具。
 - 每个 chunk 的 `metadata` 带 `source_class` 与 `source_key`，pack 里能直接分清哪条是静态规则、哪条是运行时内容。
+- `assemble` 的结果带 `by_class`：这个 pack 里 static / dynamic 各占多少块、多少 token（`/v1/assemble` 的 JSON 和文本响应都有）。
 
 刷新也跟着分类走：`auto_refresh = true` 时只在检索前重扫 dynamic 源（static 是人改的，不必每次查都扫）；
 要连 static 一起刷就再加 `auto_refresh_static = true`，而配置里一个 dynamic 源都没有时自动退回全量刷新。

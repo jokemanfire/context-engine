@@ -49,7 +49,8 @@ default, and a `[[sources]]` entry can override it with `class = "static"` or
 
 Chunks carry `metadata.source_class` and `metadata.source_key` (the spec that
 produced them), which is what `stats.by_class`, `/v1/sources`, `ctxe sources` and
-the `classes` filter on `search` / `assemble` read. The classes do not change
+the `classes` filter on `search` / `assemble` read. An assembled bundle reports
+its own `by_class` split, so the caller sees the budget share of each class. The classes do not change
 ranking or fidelity: they only say where freshness comes from.
 
 ### Skill contract
