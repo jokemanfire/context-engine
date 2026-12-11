@@ -28,6 +28,11 @@ def _common() -> argparse.ArgumentParser:
     parser.add_argument("--root", default=argparse.SUPPRESS, help="directory used for config discovery")
     parser.add_argument("--preset", default=argparse.SUPPRESS, choices=["openclaw", "dsh", "default"])
     parser.add_argument("--home", default=argparse.SUPPRESS, help="workspace root for --preset openclaw; DSH deployment root for --preset dsh")
+    parser.add_argument(
+        "--state",
+        default=argparse.SUPPRESS,
+        help="index cache file: load it (refreshing only changed files) and save it after a build",
+    )
     return parser
 
 
@@ -42,7 +47,34 @@ def _engine(args: argparse.Namespace) -> ContextEngine:
     else:
         cfg = load_config(getattr(args, "config", None), root=getattr(args, "root", "."))
     engine = ContextEngine.from_config(cfg)
+    state = getattr(args, "state", None)
+    if state:
+        loaded = _load_state(engine, state)
+        if loaded is not None:
+            return loaded
     engine.index()
+    if state:
+        engine.save(state)
+    return engine
+
+
+def _load_state(engine: ContextEngine, state: str):
+    """Restore a saved index and catch up on changed files only.
+
+    The saved file signatures travel with the chunks, so refresh() re-reads the
+    handful of sessions that grew instead of rebuilding the whole corpus; that
+    is what turns an ~11s cold start into roughly the files that changed.
+    """
+    path = Path(state).expanduser()
+    if not path.exists():
+        return None
+    try:
+        engine.load(path)
+    except (OSError, ValueError, KeyError):
+        return None
+    if not engine.chunks:
+        return None
+    engine.refresh(force=True)
     return engine
 
 
@@ -145,6 +177,7 @@ def cmd_pack(args: argparse.Namespace) -> int:
         on_protected_overflow="raise" if args.strict else "warn",
         available_tools=args.tool,
         strategies=args.strategy,
+        min_score=args.min_score,
     )
     if args.json:
         _print(bundle.to_dict())
@@ -166,17 +199,98 @@ def cmd_compress(args: argparse.Namespace) -> int:
             print("pass --query or --file", file=sys.stderr)
             return 2
         text = engine.assemble(args.query, budget_tokens=args.budget).render()
-    student = load_student(args.model, allow_overflow=args.allow_overflow)
     try:
-        compressed = student.compress(text, args.max_tokens)
+        result = engine.compress(
+            text,
+            max_tokens=args.max_tokens,
+            model=args.model,
+            query=args.query or "",
+            allow_overflow=args.allow_overflow,
+        )
     except ProtectionError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    compressed = result["text"]
     if args.out:
         Path(args.out).expanduser().write_text(compressed, encoding="utf-8")
     sys.stdout.write(compressed.rstrip() + "\n")
+    if result["restorable"]:
+        print(
+            f"archive_id={result['id']} restorable=true "
+            f"({result['source_tokens']} -> {result['compressed_tokens']} tokens); "
+            f"compressor={result.get('compressor', '?')} "
+            f"fallback_used={result.get('fallback_used')}; "
+            f"restore with: ctxe decompress {result['id']}",
+            file=sys.stderr,
+        )
+    else:
+        print("archive_dir 未配置：压缩不可还原（upstream 行为）", file=sys.stderr)
     if args.metrics:
-        _print(evaluate_compression(text, compressed))
+        _print(result["metrics"])
+    return 0
+
+
+def cmd_cache(args: argparse.Namespace) -> int:
+    from ..session_stats import cache_report
+
+    home = args.home or str(Path.home() / ".dsh")
+    report = cache_report(home, days=args.days, limit=args.limit)
+    if args.json:
+        _print(report)
+        return 0
+    if not report["requests"]:
+        print(f"no usage samples under {home}/sessions (last {args.days}d)")
+        return 0
+    print(
+        f"prompt cache (provider-reported): {report['hit_rate'] * 100:.1f}% over "
+        f"{report['requests']} requests / {report['sessions']} sessions"
+    )
+    print(
+        f"  cached {report['cache_read_tokens']:,} of {report['billed_prompt_tokens']:,} billed prompt tokens"
+        f" | prefix breaks: {report['prefix_breaks']}"
+    )
+    for row in report["top_sessions"]:
+        print(
+            f"  {row['session'][:38]:38} {row['requests']:>5} req  "
+            f"{row['hit_rate'] * 100:5.1f}%  last {row['last_hit_rate'] * 100:5.1f}%  breaks {row['prefix_breaks']}"
+        )
+    return 0
+
+
+def cmd_decompress(args: argparse.Namespace) -> int:
+    engine = _engine(args)
+    text = engine.decompress(args.archive_id)
+    if not text:
+        print(f"no archive entry {args.archive_id!r}", file=sys.stderr)
+        return 2
+    if args.out:
+        Path(args.out).expanduser().write_text(text, encoding="utf-8")
+        print(f"wrote {len(text)} chars to {args.out}", file=sys.stderr)
+        return 0
+    sys.stdout.write(text)
+    return 0
+
+
+def cmd_archive(args: argparse.Namespace) -> int:
+    engine = _engine(args)
+    archive = engine.archive
+    if archive is None:
+        print("archive_dir 未配置（[engine] archive_dir）", file=sys.stderr)
+        return 2
+    if args.stats:
+        _print(archive.stats())
+        return 0
+    if not args.query:
+        print("pass a query, or --stats", file=sys.stderr)
+        return 2
+    hits = engine.archive_search(args.query, limit=args.limit)
+    if args.json:
+        _print(hits)
+        return 0
+    for hit in hits:
+        head = " ".join(hit["text"].split())[:120]
+        print(f"{hit['score']:.3f}  {hit['id']}  {hit['source_tokens']}t->{hit['compressed_tokens']}t  {hit['query']}")
+        print(f"       {head}")
     return 0
 
 
@@ -352,14 +466,33 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--strict", action="store_true", help="fail if protected content cannot fit")
     p.add_argument("--tool", action="append", help="available tool name (repeatable); filters skills that need others")
     p.add_argument("--strategy", action="append", help="retrieval strategy override (repeatable)")
+    p.add_argument("--min-score", type=float, default=0.0, help="drop ranked chunks below this fused score")
     p.set_defaults(func=cmd_pack)
+
+    p = sub.add_parser("cache", parents=[_common()], help="prompt-cache hit rate from DSH session logs")
+    p.add_argument("--days", type=float, default=7.0)
+    p.add_argument("--limit", type=int, default=10)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_cache)
+
+    p = sub.add_parser("decompress", parents=[_common()], help="restore a compressed original from the archive")
+    p.add_argument("archive_id")
+    p.add_argument("--out")
+    p.set_defaults(func=cmd_decompress)
+
+    p = sub.add_parser("archive", parents=[_common()], help="inspect or search compressed-context originals")
+    p.add_argument("query", nargs="?")
+    p.add_argument("--limit", type=int, default=5)
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--stats", action="store_true")
+    p.set_defaults(func=cmd_archive)
 
     p = sub.add_parser("compress", parents=[_common()], help="compress a pack with a student model")
     p.add_argument("--query")
     p.add_argument("--file")
     p.add_argument("--budget", type=int)
     p.add_argument("--max-tokens", type=int, default=400)
-    p.add_argument("--model", default="heuristic")
+    p.add_argument("--model", default=None, help="heuristic | llm | command | checkpoint; default = [engine.compress].model")
     p.add_argument("--metrics", action="store_true")
     p.add_argument("--allow-overflow", action="store_true", help="return the original pack instead of failing")
     p.add_argument("--out")
@@ -380,7 +513,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("eval", parents=[_common()], help="compression ratio + fact recall")
     p.add_argument("--original", required=True)
     p.add_argument("--compressed")
-    p.add_argument("--model", default="heuristic")
+    p.add_argument("--model", default=None, help="heuristic | llm | command | checkpoint; default = [engine.compress].model")
     p.add_argument("--max-tokens", type=int, default=400)
     p.add_argument("--allow-overflow", action="store_true")
     p.set_defaults(func=cmd_eval)

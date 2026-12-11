@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 from typing import Any
 
 from ..engine import ContextEngine
@@ -29,6 +30,7 @@ TOOLS = [
                 "limit": {"type": "integer", "default": 8},
                 "kinds": {"type": "array", "items": {"type": "string"}},
                 "strategies": {"type": "array", "items": {"type": "string"}},
+                "min_score": {"type": "number", "default": 0.0},
             },
             "required": ["query"],
         },
@@ -44,6 +46,7 @@ TOOLS = [
                 "kinds": {"type": "array", "items": {"type": "string"}},
                 "available_tools": {"type": "array", "items": {"type": "string"}},
                 "strategies": {"type": "array", "items": {"type": "string"}},
+                "min_score": {"type": "number", "default": 0.0},
             },
             "required": ["query"],
         },
@@ -57,8 +60,43 @@ TOOLS = [
                 "query": {"type": "string"},
                 "text": {"type": "string"},
                 "max_tokens": {"type": "integer", "default": 400},
-                "model": {"type": "string", "default": "heuristic"},
+                "model": {"type": "string", "default": "", "description": "heuristic | llm | command | checkpoint; empty uses the configured backend"},
                 "available_tools": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+    },
+    {
+        "name": "context_decompress",
+        "description": "Restore the verbatim original of a compressed context entry by its archive id.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "archive_id": {"type": "string"},
+                "max_chars": {"type": "integer", "default": 0},
+            },
+            "required": ["archive_id"],
+        },
+    },
+    {
+        "name": "context_archive_search",
+        "description": "Search the originals kept by earlier compressions (content that was compressed away is not lost).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "limit": {"type": "integer", "default": 5},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "context_cache_report",
+        "description": "Provider-reported prompt-cache hit rate from DSH session logs (prefix-cache friendliness, prefix breaks).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "days": {"type": "number", "default": 7},
+                "limit": {"type": "integer", "default": 10},
             },
         },
     },
@@ -120,6 +158,7 @@ class McpServer:
                 limit=int(args.get("limit", 8)),
                 kinds=args.get("kinds"),
                 strategies=args.get("strategies"),
+                min_score=float(args.get("min_score") or 0.0),
             )
             return json.dumps([h.to_dict() for h in hits], ensure_ascii=False, indent=1)
         if name == "context_assemble":
@@ -129,6 +168,7 @@ class McpServer:
                 kinds=args.get("kinds"),
                 available_tools=args.get("available_tools"),
                 strategies=args.get("strategies"),
+                min_score=float(args.get("min_score") or 0.0),
             )
             return bundle.render()
         if name == "context_compress":
@@ -137,9 +177,41 @@ class McpServer:
                 budget_tokens=args.get("budget_tokens"),
                 available_tools=args.get("available_tools"),
             ).render()
-            student = load_student(str(args.get("model", "heuristic")))
-            compressed = student.compress(str(text), int(args.get("max_tokens", 400)))
-            return compressed + "\n\n" + json.dumps(evaluate_compression(str(text), compressed))
+            result = self.engine.compress(
+                str(text),
+                max_tokens=int(args.get("max_tokens", 400)),
+                model=str(args.get("model") or "") or None,
+                query=str(args.get("query", "")),
+            )
+            footer = {
+                "archive_id": result["id"],
+                "restorable": result["restorable"],
+                "source_tokens": result["source_tokens"],
+                "compressed_tokens": result["compressed_tokens"],
+                "metrics": result["metrics"],
+            }
+            return result["text"] + "\n\n" + json.dumps(footer, ensure_ascii=False)
+        if name == "context_decompress":
+            text = self.engine.decompress(str(args.get("archive_id", "")))
+            if not text:
+                raise ValueError(f"no archive entry {args.get('archive_id')!r}")
+            cap = int(args.get("max_chars") or 0)
+            return text[:cap] if cap > 0 else text
+        if name == "context_archive_search":
+            return json.dumps(
+                self.engine.archive_search(str(args.get("query", "")), limit=int(args.get("limit", 5))),
+                ensure_ascii=False,
+                indent=1,
+            )
+        if name == "context_cache_report":
+            from ..session_stats import cache_report
+
+            home = args.get("home") or str(Path.home() / ".dsh")
+            return json.dumps(
+                cache_report(home, days=float(args.get("days") or 7), limit=int(args.get("limit") or 10)),
+                ensure_ascii=False,
+                indent=1,
+            )
         if name == "context_stats":
             return json.dumps(self.engine.stats(), ensure_ascii=False, indent=1)
         raise ValueError(f"unknown tool: {name}")

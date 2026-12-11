@@ -124,16 +124,28 @@ _CJK_STOP = {
 
 
 def _cjk_terms(run: str) -> set[str]:
-    """Runs plus 2-4 char n-grams: no segmenter, but phrase-level matching works."""
+    """Runs plus 2 and 4 char n-grams: no segmenter, but phrase-level matching works.
+
+    3-grams are skipped on purpose (local patch): they roughly tripled the entity
+    set for a marginal recall gain, and entity indexing is the slow part of a
+    cold start on a 4.5k-chunk corpus.
+    """
     terms = {run}
-    for size in (2, 3, 4):
+    for size in (2, 4):
         for i in range(len(run) - size + 1):
             terms.add(run[i : i + size])
     return terms
 
 
-def extract_entities(text: str) -> set[str]:
-    """Identifiers, paths, quoted terms, versions, CJK terms."""
+def extract_entities(text: str, budget_chars: int = 1200) -> set[str]:
+    """Identifiers, paths, quoted terms, versions, CJK terms.
+
+    ``budget_chars`` bounds how much of a chunk is scanned (local patch): entity
+    association is a routing signal, and the head of a 2400-char window carries
+    the topic while the tail mostly repeats it.
+    """
+    if len(text) > budget_chars:
+        text = text[:budget_chars]
     found: set[str] = set()
     for pattern in (_QUOTED, _PATH, _SNAKE, _CAMEL, _VERSION, _MCP):
         found.update(m.group(1).strip().lower() for m in pattern.finditer(text))
