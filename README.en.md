@@ -116,6 +116,38 @@ Two of these deserve a note:
   which is the evidence that assembling and compressing did not break the session's
   KV cache: one prefix break across 95 sessions.
 
+### The two numbers people compare: tokens and cache hits
+
+**Token spend** (10 real queries, budget 400):
+
+| Measure | Median | vs the pack |
+|---|---|---|
+| `used_tokens` of the assembled pack | **389 tok** (hard cap 400) | 1× |
+| Top-3 hits concatenated, no assembly/dedupe/truncation | 1,442 tok | **3.7×** cheaper |
+| Whole files the hits came from (docs) | — | **12.3×** median, 118× worst |
+| Entire corpus | 2.58M tok | — |
+
+The pack cap is `budget_tokens`, not "as small as possible": blocks that do not fit are
+recorded with `reason=budget`, so "used 389" is not the same claim as "only needed 389".
+Compression: 1108→389 (35%) extractive, 1173→192 through the `llm` backend on a stub.
+
+**Prefix-cache hit rate** (provider-reported, not estimated):
+
+| Scope | Hit rate | Prefix breaks |
+|---|---|---|
+| Deployment, last 14 days | **98.2%** (7,037 requests / 95 sessions) | 1 |
+| Sessions before billion-context was disabled (10,862 req) | 97.85% | 1 |
+| Sessions after (214 req) | 98.59% | 0 |
+| Same-size bucket (>300 requests) | 99.00% before / 98.62% after | 0 |
+
+Read it as **"assembly and compression did not break the cache"** (one break in 7,037
+requests), not as a win over another engine: the 0.7pp gap is inside workload noise.
+billion-context advertises 96–99%; this repository has not re-measured it.
+
+These are not same-task A/B numbers: the engine is global, so both engines cannot be
+toggled inside one session. The cache rows are a before/after natural experiment; the
+token rows compare three ways of gathering the same material.
+
 ## DeepSeek Harness (dsh)
 
 DSH stores each session as an append-only JSONL log (`session.v3.jsonl`: a header
