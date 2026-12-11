@@ -330,6 +330,51 @@ error: protected group skill:context-engineering needs 236 tokens, 15 left (budg
 4. **接口零业务逻辑**：CLI / HTTP / MCP 只做参数转换，行为差异必须回到引擎配置里。
 5. **差异即策略**：新增一种上下文，先想清楚它的 `kind / scope / priority / 生命周期`，而不是新建一套系统。
 
+## 和其他「上下文 / 记忆」方案的关系
+
+一句话：**别人解决「记住什么」，本引擎解决「这一次该给什么」。**
+
+它们不冲突。记忆系统负责把事实沉淀下来、抽取、合并、处理时间；本引擎负责在一次请求里，
+把记忆、技能、会话、文档放在**同一个预算**下排序、去重、装配，并且说得出每一段的出处。
+下表的第三方描述按其文档/论文自述整理，本仓库没有替它们跑基准。
+
+| 方案 | 解决什么 | 核心机制 | 和本引擎的关系 |
+|---|---|---|---|
+| **context-engine（本仓库）** | 这一次该给模型哪些上下文、各占多少 token | 统一 `ContextChunk` + 排序 + 近重复抑制 + 硬预算装配 + provenance | — |
+| [billion-context](https://github.com/ranxianglei/billion-context) | 长会话不爆窗 | 代理层把消息区间增量折叠成摘要，前缀缓存友好 | **压历史**；本引擎**装配资料**。二者的压缩可叠加 |
+| [Mem0](https://docs.mem0.ai/) | 跨会话记住事实 | 抽取模型 → 向量库 + 实体图，单遍 ADD-only，托管/自建都有 | **产出记忆**；本引擎把它的导出当成一个 `memory` 源 |
+| [Letta（MemGPT）](https://github.com/letta-ai/letta) | 有状态 agent 的自我编辑记忆 | LLM-OS 分层：常驻 memory blocks + 归档/回忆存储 | **发源于记忆分层**；本引擎不做自我编辑，只读人类维护的文件 |
+| [Zep / Graphiti](https://github.com/getzep/graphiti) | 事实随时间变化 | 双时态知识图谱，实时增量更新，混合检索 | **管时序真相**；本引擎管"这一轮取哪几块"，可按需接它的检索 |
+| [ACE](https://github.com/kayba-ai/agentic-context-engine) | 让 agent 从执行反馈中变强 | 维护自演化 Skillbook，在上下文里增量更新策略 | **产出技能**；本引擎把 skillbook 当 `skills` 源来按预算装载 |
+| 框架自带 memory / auto-compaction | 不丢历史、省 token | 摘要压缩 + 截断 | 本引擎可读它们的落盘日志作为 `session` 源 |
+
+### 三条本质区别
+
+1. **记忆抽取向 vs 检索装配向。** Mem0/Letta/Zep 的核心是一次 LLM 写入（抽取、合并、消解冲突）；
+   本引擎**不抽取**——记忆就是 markdown，改没改、谁改的、出自哪一节都看得见。
+   代价是需要人维护，收益是不会被模型"编"出一条你没写过的记忆。
+2. **技能是过程，不是段落。** 上面方案里没有"技能"这个概念。本引擎把 `SKILL.md` 当**过程**处理：
+   `fidelity=exact` 整组进退，可用工具不匹配就整组不装配——宁可说"没有这个技能"，
+   也不给模型半份流程。
+3. **预算是一条硬线，不是目标值。** 装配结果 `used_tokens <= budget_tokens` 是断言，装不下的块
+   记 `reason=budget`，不静默截断；严格内容放不下直接 `ProtectionError`。
+
+### 该选谁
+
+| 你的问题 | 建议 |
+|---|---|
+| 跨会话记住用户偏好、事实变更 | Mem0 / Zep（时序）/ Letta |
+| 会话太长必须压 | billion-context（或宿主自带 compaction） |
+| 让 agent 越做越会做 | ACE（skillbook） |
+| 一次请求里同时要"文档 + 技能 + 历史 + 配置"，还要溯源和预算 | **本引擎** |
+| 全都要 | 组合：记忆/技能由上面系统产出，**由本引擎统一装配**（两三条 source 配置的事） |
+
+### 本仓库刻意不做
+
+- **不做记忆抽取**：抽取即引入幻觉风险，且无法回答"这条记忆原本写在哪"。
+- **不建向量库**：内置词法 + 实体图，真 embedding 走插件接口；向量不可审计，默认不引入。
+- **不改写请求链路**：只读 MCP / CLI / HTTP，不做代理；出问题只查一个进程，不改变你的 provider 流量。
+
 ## 目录
 
 ```
@@ -360,7 +405,7 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 覆盖：IR 往返、分块、四类 source、排序、去重、预算、截断、持久化、HTTP、MCP 全链路、蒸馏数据、压缩指标；
 以及技能原子性、工具/资源解析与可用工具过滤、`ProtectionError`、`allow-overflow`、代码块保留与
 `verify_preservation` 零丢失校验。检索契约、实体关联、融合排序与插件加载。增量刷新：追加/修改/删除、
-自动刷新节流、行级 append-only。共 67 个测试。
+自动刷新节流、行级 append-only；可逆压缩归档与模型后端契约；DSH 会话 zstd 读取；provider 上报的前缀缓存命中率。共 90 个测试。
 
 ## 现状与边界
 
