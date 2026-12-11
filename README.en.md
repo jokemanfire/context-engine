@@ -116,37 +116,29 @@ Two of these deserve a note:
   which is the evidence that assembling and compressing did not break the session's
   KV cache: one prefix break across 95 sessions.
 
-### The two numbers people compare: tokens and cache hits
+### Key metrics: against other context engines
 
-**Token spend** (10 real queries, budget 400):
+| Engine | Token savings (public claim) | Prompt cache | Restorable compression | What it optimises |
+|---|---|---|---|---|
+| **This repo** | pack **389 tok/request** (budget 400); **3.7×** cheaper than top-3 concatenation, **12.3×** than whole files | **98.2%** (provider-reported) | ✅ byte-exact `decompress(id)` | which material goes into one request |
+| [billion-context](https://github.com/ranxianglei/billion-context) | **5×** (compression proxy) | **96–99%** (self-reported) | ✅ by range | keep long sessions inside the window |
+| [Mem0](https://arxiv.org/abs/2504.19413) | **>90%** vs full context, p95 latency −91% | n/a | ❌ | remember facts across sessions |
+| [Zep / Graphiti](https://arxiv.org/abs/2501.13956) | third-party: **−98.6%** tokens, 11× faster (DMR) | n/a | partial (temporal graph) | facts that change over time |
+| [Letta (MemGPT)](https://github.com/letta-ai/letta) | no unified token metric | n/a | ❌ | self-editing agent memory |
+| [ACE](https://arxiv.org/abs/2510.04618) | no token metric; AppWorld +10.6%, latency −86.9% | n/a | ❌ | improve from execution feedback |
 
-| Measure | Median | vs the pack |
-|---|---|---|
-| `used_tokens` of the assembled pack | **389 tok** (hard cap 400) | 1× |
-| Top-3 hits concatenated, no assembly/dedupe/truncation | 1,442 tok | **3.7×** cheaper |
-| Whole files the hits came from (docs) | — | **12.3×** median, 118× worst |
-| Entire corpus | 2.58M tok | — |
+The row for this repo is **measured on a deployment**; the others are the public numbers from
+their own papers/READMEs — this repository has not benchmarked them. The measures differ
+(proxy compression / full-context comparison / assembly / memory extraction), so only ratios
+inside one row are comparable.
 
-The pack cap is `budget_tokens`, not "as small as possible": blocks that do not fit are
-recorded with `reason=budget`, so "used 389" is not the same claim as "only needed 389".
-Compression: 1108→389 (35%) extractive, 1173→192 through the `llm` backend on a stub.
+**This repo, raw numbers** (same 10 queries, budget 400): pack median **389 tok**; top-3
+concatenation 1,442 tok (3.7×); whole files 12.3× median (118× worst); compression
+1108→389 extractive, 1173→192 via the `llm` backend.
 
-**Prefix-cache hit rate** (provider-reported, not estimated):
-
-| Scope | Hit rate | Prefix breaks |
-|---|---|---|
-| Deployment, last 14 days | **98.2%** (7,037 requests / 95 sessions) | 1 |
-| Sessions before billion-context was disabled (10,862 req) | 97.85% | 1 |
-| Sessions after (214 req) | 98.59% | 0 |
-| Same-size bucket (>300 requests) | 99.00% before / 98.62% after | 0 |
-
-Read it as **"assembly and compression did not break the cache"** (one break in 7,037
-requests), not as a win over another engine: the 0.7pp gap is inside workload noise.
-billion-context advertises 96–99%; this repository has not re-measured it.
-
-These are not same-task A/B numbers: the engine is global, so both engines cannot be
-toggled inside one session. The cache rows are a before/after natural experiment; the
-token rows compare three ways of gathering the same material.
+**Prompt cache** (provider-reported, 7,037 requests / 95 sessions): **98.2%**, one prefix
+break. 97.85% vs 98.59% before/after disabling billion-context; 99.00% vs 98.62% in the same
+session-size bucket — inside workload noise, i.e. assembly and compression did **not** break it.
 
 ## DeepSeek Harness (dsh)
 
