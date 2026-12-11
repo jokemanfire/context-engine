@@ -63,6 +63,7 @@ their own documentation; this repository has not benchmarked them.
 | Project | What it solves | Core mechanism | Relationship to this engine |
 |---|---|---|---|
 | **context-engine (this repo)** | Which context goes to the model now, and how many tokens each gets | One `ContextChunk` + rank + near-dup suppression + hard budget + provenance | — |
+| [OpenViking](https://github.com/volcengine/OpenViking) | Everything an agent knows (resources, memory, skills, sessions) as one searchable context database | `viking://` virtual filesystem + L0/L1/L2 layered summaries, session auto-compression with memory extraction, VikingDB semantic search | **Same 'unify the context' goal**, but database/server-first and extraction-based; this engine is a library + assembler over human-maintained files |
 | [billion-context](https://github.com/ranxianglei/billion-context) | Keep long sessions inside the window | Proxy folds message ranges into summaries, prefix-cache friendly | It compresses **history**, this engine assembles **material**; stackable |
 | [Mem0](https://docs.mem0.ai/) | Remember facts across sessions | Extraction model → vector store + entity graph, single-pass ADD-only | Produces memory; feed its export as a `memory` source |
 | [Letta (MemGPT)](https://github.com/letta-ai/letta) | Self-editing memory for stateful agents | LLM-OS tiers: resident memory blocks + archival/recall stores | Produces memory blocks; this engine reads human-maintained files instead |
@@ -71,7 +72,7 @@ their own documentation; this repository has not benchmarked them.
 
 Three differences that matter:
 
-1. **Extraction vs assembly.** Mem0/Letta/Zep spend an LLM call writing memory
+1. **Extraction vs assembly.** Mem0/Letta/Zep/OpenViking spend an LLM call writing memory
    (extract, merge, resolve conflicts). This engine does not extract: memory is
    markdown, so what changed and where it came from stay visible. The cost is manual
    upkeep; the benefit is that no model can invent a memory you never wrote.
@@ -86,6 +87,15 @@ Three differences that matter:
 What this repository deliberately does not do: extract memory (hallucination risk,
 lost provenance), ship a vector database (embeddings are an isolated plugin channel),
 or rewrite the model request (read-only MCP/CLI/HTTP, no proxy).
+
+**Versus OpenViking**: it turns context into a database — a `viking://` file tree with L0/L1/L2
+layered summaries, semantic search, and end-of-session compression that extracts long-term
+memory. The upside is an agent that tidies up after itself and accumulates across sessions; the
+cost is a server component, an LLM write, and memory entries that do not carry a file citation.
+This engine is the opposite trade: no database, no extraction, just ranking/deduping/budgeting
+files that already exist, so every block points back to a file and section. Pick this engine when
+the material already lives in files and must be auditable; pick OpenViking when you want the agent
+to grow memory by itself — or combine them, feeding its memory directory in as a `memory` source.
 
 ## Measured on one real deployment (not a benchmark)
 
@@ -121,6 +131,7 @@ Two of these deserve a note:
 | Engine | Token savings (public claim) | Prompt cache | Restorable compression | What it optimises |
 |---|---|---|---|---|
 | **This repo** | pack **389 tok/request** (budget 400); **3.7×** cheaper than top-3 concatenation, **12.3×** than whole files | **98.2%** (provider-reported) | ✅ byte-exact `decompress(id)` | which material goes into one request |
+| [OpenViking](https://github.com/volcengine/OpenViking) | no unified token percentage; saves window via L0/L1/L2 layered reads + semantic search; tau2-bench experience memory +6.87pp (retail) / +11.87pp (airline) | n/a | ❌ (memory entries) | context database: organise, summarise, retrieve |
 | [billion-context](https://github.com/ranxianglei/billion-context) | **5×** (compression proxy) | **96–99%** (self-reported) | ✅ by range | keep long sessions inside the window |
 | [Mem0](https://arxiv.org/abs/2504.19413) | **>90%** vs full context, p95 latency −91% | n/a | ❌ | remember facts across sessions |
 | [Zep / Graphiti](https://arxiv.org/abs/2501.13956) | third-party: **−98.6%** tokens, 11× faster (DMR) | n/a | partial (temporal graph) | facts that change over time |
