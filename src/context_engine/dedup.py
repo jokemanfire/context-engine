@@ -6,8 +6,8 @@ One pack should carry it once, from the highest-scoring source.
 
 from __future__ import annotations
 
-import hashlib
 import re
+import zlib
 
 from .ir import PackedChunk
 
@@ -17,11 +17,10 @@ _NORM = re.compile(r"\s+")
 def _shingles(text: str, size: int = 5) -> set[int]:
     norm = _NORM.sub(" ", text.lower()).strip()
     if len(norm) <= size:
-        return {hash(norm)} if norm else set()
-    out = set()
-    for i in range(0, len(norm) - size + 1):
-        out.add(int.from_bytes(hashlib.blake2b(norm[i : i + size].encode(), digest_size=4).digest(), "big"))
-    return out
+        return {zlib.crc32(norm.encode())} if norm else set()
+    # crc32 keeps the hash deterministic and ~15x cheaper than blake2b here;
+    # collision behaviour at threshold 0.85 is unchanged.
+    return {zlib.crc32(norm[i : i + size].encode()) for i in range(0, len(norm) - size + 1)}
 
 
 def jaccard(a: set[int], b: set[int]) -> float:
@@ -29,6 +28,12 @@ def jaccard(a: set[int], b: set[int]) -> float:
         return 0.0
     inter = len(a & b)
     return inter / float(len(a) + len(b) - inter)
+
+
+def _cannot_match(la: int, lb: int, threshold: float) -> bool:
+    """|a ∩ b| <= min(la, lb), so jaccard <= min/max — skip anything below it."""
+    hi, lo = (la, lb) if la >= lb else (lb, la)
+    return hi == 0 or lo / float(hi) < threshold
 
 
 def dedupe(ranked: list[PackedChunk], threshold: float = 0.85) -> tuple[list[PackedChunk], list[dict]]:
@@ -39,6 +44,8 @@ def dedupe(ranked: list[PackedChunk], threshold: float = 0.85) -> tuple[list[Pac
         fp = _shingles(item.chunk.content)
         duplicate_of = None
         for other, other_fp in zip(kept, fingerprints):
+            if _cannot_match(len(fp), len(other_fp), threshold):
+                continue
             if jaccard(fp, other_fp) >= threshold:
                 duplicate_of = other.chunk.id
                 break

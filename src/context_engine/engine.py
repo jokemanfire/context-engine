@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Iterable, Sequence
 
+from .archive import Archive, compress_and_store
 from .config import Config, EngineConfig, SourceSpec
 from .dedup import dedupe
 from .errors import ProtectionError
@@ -40,6 +42,8 @@ class ContextEngine:
         self._last_refresh = 0.0
         self.chunks: list[ContextChunk] = []
         self.indexed_at: float | None = None
+        self._archive: Archive | None = None
+        self._compressor = None
 
     @classmethod
     def from_config(cls, cfg: Config) -> "ContextEngine":
@@ -260,9 +264,12 @@ class ContextEngine:
         gets a warning naming the missing tools.
         """
         budget = int(budget_tokens or self.config.budget_tokens)
+        # Dedup is O(n^2); the greedy packer below can only place budget//12
+        # chunks, so ranking the whole corpus first is wasted work (local patch).
+        candidate_limit = min(len(self.chunks) or 1, int(self.config.dedupe_candidates))
         ranked = self.search(
             query,
-            limit=len(self.chunks) or 1,
+            limit=candidate_limit,
             kinds=kinds,
             scope=scope,
             min_score=min_score,
@@ -350,16 +357,99 @@ class ContextEngine:
             raise ProtectionError("; ".join(bundle.violations) + f" (budget={budget})")
         return bundle
 
+    # -- reversible compression -------------------------------------------
+    @property
+    def archive(self) -> Archive | None:
+        """Content-addressed store of pre-compression originals (None if unset)."""
+        if not self.config.archive_dir:
+            return None
+        if self._archive is None:
+            self._archive = Archive(self.config.archive_dir)
+        return self._archive
+
+    @property
+    def compressor(self):
+        """The configured compressor (heuristic | llm | command | checkpoint)."""
+        if self._compressor is None:
+            from .compressors import build_compressor
+
+            self._compressor = build_compressor(self.config.compress)
+        return self._compressor
+
+    def compress(
+        self,
+        text: str,
+        max_tokens: int = 400,
+        model: str | None = None,
+        query: str = "",
+        allow_overflow: bool = False,
+    ) -> dict:
+        """Compress ``text``; when an archive is configured the original is kept.
+
+        Without ``archive_dir`` this behaves like upstream: a one-way summary
+        whose ``restorable`` flag is False.
+        """
+        from .compressors import build_compressor
+        from .distill.evaluate import evaluate_compression
+
+        compressor = build_compressor(self.config.compress, model) if model else self.compressor
+        compressed = compressor.compress(text, max_tokens)
+        used_fallback = getattr(compressor, "last", "") == "fallback"
+        archive = self.archive
+        if archive is None:
+            return {
+                "id": "",
+                "created": False,
+                "text": compressed,
+                "metrics": evaluate_compression(text, compressed),
+                "source_tokens": None,
+                "compressed_tokens": None,
+                "ratio": None,
+                "restorable": False,
+                "compressor": getattr(compressor, "name", "heuristic"),
+                "fallback_used": used_fallback,
+            }
+        result = compress_and_store(
+            archive, text, max_tokens=max_tokens, model=getattr(compressor, "name", "heuristic"),
+            query=query, allow_overflow=allow_overflow, tags=["compress"],
+            compressed=compressed,
+        )
+        result["compressor"] = getattr(compressor, "name", "heuristic")
+        result["fallback_used"] = used_fallback
+        return result
+
+    def decompress(self, entry_id: str) -> str:
+        """Restore a compressed original byte-for-byte; '' when unknown."""
+        archive = self.archive
+        return archive.text(entry_id) if archive is not None else ""
+
+    def archive_search(self, query: str, limit: int = 5) -> list[dict]:
+        archive = self.archive
+        if archive is None:
+            return []
+        return [
+            {**entry.to_dict(), "score": round(score / (score + 1.0), 4), "text": archive.text(entry.id)}
+            for entry, score in archive.search(query, limit=limit)
+        ]
+
     # -- persistence ------------------------------------------------------
     def save(self, path: str | Path) -> Path:
         p = Path(path).expanduser()
         p.parent.mkdir(parents=True, exist_ok=True)
         payload = {
-            "version": 1,
+            "version": 2,
             "indexed_at": self.indexed_at,
             "chunks": [c.to_dict() for c in self.chunks],
+            # Persisting the file signatures is what makes a saved index worth
+            # loading: without them the next refresh rescans every file, which
+            # is exactly the cost the cache exists to avoid (local patch).
+            "signature": {k: list(v) for k, v in self._signature.items()},
         }
-        p.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+        # Atomic replace: several processes (CLI, MCP server) may save the same
+        # cache, and a half-written cache would poison the next load.
+        tmp = p.with_suffix(p.suffix + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, p)
         return p
 
     def load(self, path: str | Path) -> list[ContextChunk]:
@@ -367,12 +457,28 @@ class ContextEngine:
         payload = json.loads(p.read_text(encoding="utf-8"))
         self.chunks = [ContextChunk.from_dict(item) for item in payload.get("chunks", [])]
         self.indexed_at = payload.get("indexed_at")
-        # A loaded index has no trustworthy file signatures. Rebuild the source
-        # objects and let the next refresh re-scan every file instead of
-        # deleting chunks that it cannot match to a path.
+        # Rebuild the source objects; then either restore the saved signatures
+        # (so refresh only touches changed files) or, for a version-1 cache,
+        # fall back to a full rescan on the next refresh.
         self._sources = [build_source(spec) for spec in self.sources]
-        self._signature = {}
         self._file_sources = {}
-        self._offsets = {c.provenance.path: 0 for c in self.chunks if c.provenance.path}
+        self._offsets = {}
         self._pipelines.clear()
+        saved = payload.get("signature")
+        if isinstance(saved, dict) and payload.get("version", 1) >= 2:
+            # One pass builds path -> owning source, exactly like
+            # _compute_signature does, then restored signatures are filtered to
+            # files the current config still covers.
+            for source in self._sources:
+                for cf in source.candidate_files():
+                    self._file_sources[str(cf)] = source
+            self._signature = {
+                str(k): (float(v[0]), int(v[1]))
+                for k, v in saved.items()
+                if isinstance(v, (list, tuple)) and str(k) in self._file_sources
+            }
+            self._offsets = {path_key: sig[1] for path_key, sig in self._signature.items()}
+        else:
+            self._signature = {}
         return self.chunks
+

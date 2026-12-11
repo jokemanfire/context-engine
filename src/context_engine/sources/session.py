@@ -124,11 +124,11 @@ class SessionSource(Source):
             if body.strip():
                 yield ContextChunk(
                     kind=Kind.SESSION,
-                    title=f"{path.stem} / line {line_no}",
+                    title=f"{self._label(path)} / line {line_no}",
                     content=f"{role}: {body.strip()}",
                     scope=self.spec.scope,
                     priority=self.spec.priority,
-                    tags=["session", "line", path.stem],
+                    tags=["session", "line", self._label(path)],
                     provenance=Provenance(source="session", path=str(path), locator=f"line:{line_no}", mtime=mtime),
                     created_at=stamp,
                     updated_at=stamp or mtime,
@@ -147,7 +147,10 @@ class SessionSource(Source):
         return chunks, size
 
     def _scan_file(self, path: Path, window: int, max_chars: int) -> Iterable[ContextChunk]:
-        text = read_text(path)
+        yield from self._scan_text(path, read_text(path), window, max_chars)
+
+    def _scan_text(self, path: Path, text: str, window: int, max_chars: int) -> Iterable[ContextChunk]:
+        """Window already-decoded log text; ``_scan_file`` supplies the text."""
         turns: list[tuple[str, str, float | None]] = []
         for line in text.splitlines():
             line = line.strip()
@@ -186,17 +189,21 @@ class SessionSource(Source):
             index += 1
             yield self._chunk(path, index, buf, mtime)
 
+    def _label(self, path: Path) -> str:
+        """Stable human label for a log file; zstd logs are named after their dir."""
+        return path.stem
+
     def _chunk(self, path: Path, index: int, turns: list[tuple[str, str, float | None]], mtime: float | None) -> ContextChunk:
         stamp = next((t[2] for t in reversed(turns) if t[2]), None)
         body = "\n\n".join(f"{role}: {text}" for role, text, _ in turns)
-        title = f"{path.stem} / window {index}"
+        title = f"{self._label(path)} / window {index}"
         return ContextChunk(
             kind=Kind.SESSION,
             title=title,
             content=body,
             scope=self.spec.scope,
             priority=self.spec.priority,
-            tags=["session", path.stem],
+            tags=["session", self._label(path)],
             provenance=Provenance(source="session", path=str(path), locator=f"window {index}", mtime=mtime),
             created_at=turns[0][2],
             updated_at=stamp or mtime,

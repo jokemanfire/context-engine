@@ -36,7 +36,7 @@ ctxe train --dataset data/ctx-sft.jsonl --dry-run
 
 ## Status
 
-67 tests, no runtime dependencies, no trained weights included.
+90 tests, no runtime dependencies, no trained weights included.
 Session transcripts support two granularities: `window` (default, N turns per
 chunk) and `line` (one chunk per JSONL line, append-only with stable ids).
 They are indexed incrementally: file `(mtime, size)` signatures,
@@ -51,6 +51,70 @@ Ranking is lexical (BM25-lite); embeddings are a planned, isolated channel.
 See `docs/ARCHITECTURE.md` and `docs/DISTILLATION.md`.
 
 Apache-2.0. Community proposal: `docs/PROPOSAL.md`.
+
+## How it relates to other context / memory systems
+
+One line: **memory systems decide what to remember; this engine decides what to send
+this turn.** They compose rather than compete — a memory system produces facts, this
+engine assembles them with skills, sessions and docs under one budget, and can name
+the file and section each block came from. Third-party descriptions below summarise
+their own documentation; this repository has not benchmarked them.
+
+| Project | What it solves | Core mechanism | Relationship to this engine |
+|---|---|---|---|
+| **context-engine (this repo)** | Which context goes to the model now, and how many tokens each gets | One `ContextChunk` + rank + near-dup suppression + hard budget + provenance | — |
+| [billion-context](https://github.com/ranxianglei/billion-context) | Keep long sessions inside the window | Proxy folds message ranges into summaries, prefix-cache friendly | It compresses **history**, this engine assembles **material**; stackable |
+| [Mem0](https://docs.mem0.ai/) | Remember facts across sessions | Extraction model → vector store + entity graph, single-pass ADD-only | Produces memory; feed its export as a `memory` source |
+| [Letta (MemGPT)](https://github.com/letta-ai/letta) | Self-editing memory for stateful agents | LLM-OS tiers: resident memory blocks + archival/recall stores | Produces memory blocks; this engine reads human-maintained files instead |
+| [Zep / Graphiti](https://github.com/getzep/graphiti) | Facts that change over time | Bi-temporal knowledge graph, real-time incremental updates | Owns temporal truth; this engine decides what enters the prompt |
+| [ACE](https://github.com/kayba-ai/agentic-context-engine) | Agents that improve from feedback | Evolving in-context Skillbook | Produces skills; load a skillbook as a `skills` source |
+
+Three differences that matter:
+
+1. **Extraction vs assembly.** Mem0/Letta/Zep spend an LLM call writing memory
+   (extract, merge, resolve conflicts). This engine does not extract: memory is
+   markdown, so what changed and where it came from stay visible. The cost is manual
+   upkeep; the benefit is that no model can invent a memory you never wrote.
+2. **A skill is a procedure, not a paragraph.** Pipeline-shaped memory layers have no
+   notion of a skill. Here `SKILL.md` is `fidelity=exact`: assembled whole or dropped
+   whole, and dropped outright when its declared tools are unavailable — never a
+   half-runnable procedure.
+3. **The budget is an assertion, not a target.** `used_tokens <= budget_tokens`;
+   blocks that do not fit carry `reason=budget` instead of being truncated, and strict
+   content that cannot fit raises `ProtectionError`.
+
+What this repository deliberately does not do: extract memory (hallucination risk,
+lost provenance), ship a vector database (embeddings are an isolated plugin channel),
+or rewrite the model request (read-only MCP/CLI/HTTP, no proxy).
+
+## Measured on one real deployment (not a benchmark)
+
+One dev machine, one real corpus: DSH session transcripts + an internal knowledge
+base + 36 skills + local profile config. Numbers below are measured on that
+deployment, not a cross-project benchmark; a different corpus or machine moves
+them.
+
+| Metric | Value | Conditions |
+|---|---|---|
+| Corpus | **4,586 chunks / 2.58M tokens** | session 1966 / docs 2015 / skills 600 / config 5 |
+| Cold index | 12.7s | 162 zstd session logs decompressed + full chunking |
+| Warm start (cached) | **0.65s** | only files whose `(mtime, size)` changed (`--state`) |
+| Single search | ≈1.0s | bm25 + entity, RRF fusion |
+| Assemble a pack | 1.5s | 2400-char windows, dedupe capped at top-400 |
+| Entity index build | 3.39s | 4,586 chunks / 205k entities (was 8.15s / 337k) |
+| Compress (extractive) | 1108 → **389** tokens | session pack, 27% kept |
+| Restore | byte-identical | `decompress(id) == original` |
+| Compression fidelity | `fact_recall` 0.66 / 0.28 | session pack / dense table doc — the extractive ceiling |
+| Compress (LLM backend) | 1173 → **192** tokens | local stub endpoint, no external network |
+| Prompt-cache hit | **98.2%** | provider-reported, 7,037 requests over 95 sessions, 1 prefix break |
+
+Two of these deserve a note:
+
+- **12.7s cold / 0.65s warm** comes from the persisted index cache (file signatures
+  travel with the chunks), not from a smaller corpus.
+- **98.2% prompt-cache hit** is provider-reported (`cacheRead / (input + cacheRead)`),
+  which is the evidence that assembling and compressing did not break the session's
+  KV cache: one prefix break across 95 sessions.
 
 ## DeepSeek Harness (dsh)
 

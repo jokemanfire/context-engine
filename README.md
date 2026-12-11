@@ -330,6 +330,93 @@ error: protected group skill:context-engineering needs 236 tokens, 15 left (budg
 4. **接口零业务逻辑**：CLI / HTTP / MCP 只做参数转换，行为差异必须回到引擎配置里。
 5. **差异即策略**：新增一种上下文，先想清楚它的 `kind / scope / priority / 生命周期`，而不是新建一套系统。
 
+## 和其他「上下文 / 记忆」方案的关系
+
+一句话：**别人解决「记住什么」，本引擎解决「这一次该给什么」。**
+
+它们不冲突。记忆系统负责把事实沉淀下来、抽取、合并、处理时间；本引擎负责在一次请求里，
+把记忆、技能、会话、文档放在**同一个预算**下排序、去重、装配，并且说得出每一段的出处。
+下表的第三方描述按其文档/论文自述整理，本仓库没有替它们跑基准。
+
+| 方案 | 解决什么 | 核心机制 | 和本引擎的关系 |
+|---|---|---|---|
+| **context-engine（本仓库）** | 这一次该给模型哪些上下文、各占多少 token | 统一 `ContextChunk` + 排序 + 近重复抑制 + 硬预算装配 + provenance | — |
+| [billion-context](https://github.com/ranxianglei/billion-context) | 长会话不爆窗 | 代理层把消息区间增量折叠成摘要，前缀缓存友好 | **压历史**；本引擎**装配资料**。二者的压缩可叠加 |
+| [Mem0](https://docs.mem0.ai/) | 跨会话记住事实 | 抽取模型 → 向量库 + 实体图，单遍 ADD-only，托管/自建都有 | **产出记忆**；本引擎把它的导出当成一个 `memory` 源 |
+| [Letta（MemGPT）](https://github.com/letta-ai/letta) | 有状态 agent 的自我编辑记忆 | LLM-OS 分层：常驻 memory blocks + 归档/回忆存储 | **发源于记忆分层**；本引擎不做自我编辑，只读人类维护的文件 |
+| [Zep / Graphiti](https://github.com/getzep/graphiti) | 事实随时间变化 | 双时态知识图谱，实时增量更新，混合检索 | **管时序真相**；本引擎管"这一轮取哪几块"，可按需接它的检索 |
+| [ACE](https://github.com/kayba-ai/agentic-context-engine) | 让 agent 从执行反馈中变强 | 维护自演化 Skillbook，在上下文里增量更新策略 | **产出技能**；本引擎把 skillbook 当 `skills` 源来按预算装载 |
+| 框架自带 memory / auto-compaction | 不丢历史、省 token | 摘要压缩 + 截断 | 本引擎可读它们的落盘日志作为 `session` 源 |
+
+### 三条本质区别
+
+1. **记忆抽取向 vs 检索装配向。** Mem0/Letta/Zep 的核心是一次 LLM 写入（抽取、合并、消解冲突）；
+   本引擎**不抽取**——记忆就是 markdown，改没改、谁改的、出自哪一节都看得见。
+   代价是需要人维护，收益是不会被模型"编"出一条你没写过的记忆。
+2. **技能是过程，不是段落。** 上面方案里没有"技能"这个概念。本引擎把 `SKILL.md` 当**过程**处理：
+   `fidelity=exact` 整组进退，可用工具不匹配就整组不装配——宁可说"没有这个技能"，
+   也不给模型半份流程。
+3. **预算是一条硬线，不是目标值。** 装配结果 `used_tokens <= budget_tokens` 是断言，装不下的块
+   记 `reason=budget`，不静默截断；严格内容放不下直接 `ProtectionError`。
+
+### 该选谁
+
+| 你的问题 | 建议 |
+|---|---|
+| 跨会话记住用户偏好、事实变更 | Mem0 / Zep（时序）/ Letta |
+| 会话太长必须压 | billion-context（或宿主自带 compaction） |
+| 让 agent 越做越会做 | ACE（skillbook） |
+| 一次请求里同时要"文档 + 技能 + 历史 + 配置"，还要溯源和预算 | **本引擎** |
+| 全都要 | 组合：记忆/技能由上面系统产出，**由本引擎统一装配**（两三条 source 配置的事） |
+
+### 本仓库刻意不做
+
+- **不做记忆抽取**：抽取即引入幻觉风险，且无法回答"这条记忆原本写在哪"。
+- **不建向量库**：内置词法 + 实体图，真 embedding 走插件接口；向量不可审计，默认不引入。
+- **不改写请求链路**：只读 MCP / CLI / HTTP，不做代理；出问题只查一个进程，不改变你的 provider 流量。
+
+## 实测数据（一次真实部署，非基准）
+
+一台开发机、一套真实语料：DSH 的会话日志 + 内部知识库 + 36 个技能 + 本机 profile 配置。
+下面是这套部署上的**实测值**，不是各方案横向基准；换语料、换机器都会变。
+
+| 指标 | 数值 | 条件 |
+|---|---|---|
+| 语料规模 | **4,586 chunks / 258 万 token** | 会话 1966 / 文档 2015 / 技能 600 / 配置 5 |
+| 冷建索引 | 12.7s | 解压 162 个 zstd 会话 + 全量分块 |
+| 带缓存热启 | **0.65s** | 只补 `(mtime, size)` 变了的文件（`--state`） |
+| 单次检索 | ≈1.0s | bm25 + entity，RRF 融合 |
+| 装配 pack | 1.5s | 2400 字窗口、去重限 top-400 |
+| entity 建图 | 3.39s | 4,586 chunks / 20.5 万实体（优化前 8.15s / 33.7 万） |
+| 压缩（抽取式） | 1108 → **389** token | 会话包，27% 保留 |
+| 压缩还原 | 与原文字节一致 | `decompress(id) == 原文` |
+| 压缩保真 | `fact_recall` 0.66 / 0.28 | 会话包 / 密集表格文档（抽取式的天花板） |
+| 压缩（LLM 后端） | 1173 → **192** token | 本地 stub 端点验证链路，未接外网 |
+| 前缀缓存命中 | **98.2%** | provider 上报，7,037 请求 / 95 会话，前缀中断 1 次 |
+
+```bash
+# 索引与检索
+ctxe stats
+ctxe search "插件适配结论" --limit 3
+ctxe pack "上次的结论" --budget 400 --min-score 0.6
+
+# 可逆压缩
+ctxe compress --query "上次的结论" --max-tokens 400     # stderr 给出 archive_id
+ctxe decompress <archive_id>                          # 逐字还原
+
+# 前缀缓存（读 DSH 会话日志里 provider 上报的 cacheReadTokens）
+ctxe cache --days 14
+
+# 测试
+PYTHONPATH=src python -m unittest discover -s tests -q   # 90 tests
+```
+
+两组数字值得单独说明：
+
+- **12.7s 冷建 / 0.65s 热启**是索引缓存带来的，不是语料变小——签名随块一起落盘，重启只补变化。
+- **98.2% 前缀缓存命中**是 provider 自己上报的，不是估算：`cacheRead / (input + cacheRead)`。
+  它证明"装配 + 压缩"没有把会话的 KV 缓存搞坏（95 个会话里只发生过 1 次前缀中断）。
+
 ## 目录
 
 ```
@@ -360,7 +447,7 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 覆盖：IR 往返、分块、四类 source、排序、去重、预算、截断、持久化、HTTP、MCP 全链路、蒸馏数据、压缩指标；
 以及技能原子性、工具/资源解析与可用工具过滤、`ProtectionError`、`allow-overflow`、代码块保留与
 `verify_preservation` 零丢失校验。检索契约、实体关联、融合排序与插件加载。增量刷新：追加/修改/删除、
-自动刷新节流、行级 append-only。共 67 个测试。
+自动刷新节流、行级 append-only；可逆压缩归档与模型后端契约；DSH 会话 zstd 读取；provider 上报的前缀缓存命中率。共 90 个测试。
 
 ## 现状与边界
 
