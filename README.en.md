@@ -87,6 +87,35 @@ What this repository deliberately does not do: extract memory (hallucination ris
 lost provenance), ship a vector database (embeddings are an isolated plugin channel),
 or rewrite the model request (read-only MCP/CLI/HTTP, no proxy).
 
+## Measured on one real deployment (not a benchmark)
+
+One dev machine, one real corpus: DSH session transcripts + an internal knowledge
+base + 36 skills + local profile config. Numbers below are measured on that
+deployment, not a cross-project benchmark; a different corpus or machine moves
+them.
+
+| Metric | Value | Conditions |
+|---|---|---|
+| Corpus | **4,586 chunks / 2.58M tokens** | session 1966 / docs 2015 / skills 600 / config 5 |
+| Cold index | 12.7s | 162 zstd session logs decompressed + full chunking |
+| Warm start (cached) | **0.65s** | only files whose `(mtime, size)` changed (`--state`) |
+| Single search | ≈1.0s | bm25 + entity, RRF fusion |
+| Assemble a pack | 1.5s | 2400-char windows, dedupe capped at top-400 |
+| Entity index build | 3.39s | 4,586 chunks / 205k entities (was 8.15s / 337k) |
+| Compress (extractive) | 1108 → **389** tokens | session pack, 27% kept |
+| Restore | byte-identical | `decompress(id) == original` |
+| Compression fidelity | `fact_recall` 0.66 / 0.28 | session pack / dense table doc — the extractive ceiling |
+| Compress (LLM backend) | 1173 → **192** tokens | local stub endpoint, no external network |
+| Prompt-cache hit | **98.2%** | provider-reported, 7,037 requests over 95 sessions, 1 prefix break |
+
+Two of these deserve a note:
+
+- **12.7s cold / 0.65s warm** comes from the persisted index cache (file signatures
+  travel with the chunks), not from a smaller corpus.
+- **98.2% prompt-cache hit** is provider-reported (`cacheRead / (input + cacheRead)`),
+  which is the evidence that assembling and compressing did not break the session's
+  KV cache: one prefix break across 95 sessions.
+
 ## DeepSeek Harness (dsh)
 
 DSH stores each session as an append-only JSONL log (`session.v3.jsonl`: a header

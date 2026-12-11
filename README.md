@@ -375,6 +375,48 @@ error: protected group skill:context-engineering needs 236 tokens, 15 left (budg
 - **不建向量库**：内置词法 + 实体图，真 embedding 走插件接口；向量不可审计，默认不引入。
 - **不改写请求链路**：只读 MCP / CLI / HTTP，不做代理；出问题只查一个进程，不改变你的 provider 流量。
 
+## 实测数据（一次真实部署，非基准）
+
+一台开发机、一套真实语料：DSH 的会话日志 + 内部知识库 + 36 个技能 + 本机 profile 配置。
+下面是这套部署上的**实测值**，不是各方案横向基准；换语料、换机器都会变。
+
+| 指标 | 数值 | 条件 |
+|---|---|---|
+| 语料规模 | **4,586 chunks / 258 万 token** | 会话 1966 / 文档 2015 / 技能 600 / 配置 5 |
+| 冷建索引 | 12.7s | 解压 162 个 zstd 会话 + 全量分块 |
+| 带缓存热启 | **0.65s** | 只补 `(mtime, size)` 变了的文件（`--state`） |
+| 单次检索 | ≈1.0s | bm25 + entity，RRF 融合 |
+| 装配 pack | 1.5s | 2400 字窗口、去重限 top-400 |
+| entity 建图 | 3.39s | 4,586 chunks / 20.5 万实体（优化前 8.15s / 33.7 万） |
+| 压缩（抽取式） | 1108 → **389** token | 会话包，27% 保留 |
+| 压缩还原 | 与原文字节一致 | `decompress(id) == 原文` |
+| 压缩保真 | `fact_recall` 0.66 / 0.28 | 会话包 / 密集表格文档（抽取式的天花板） |
+| 压缩（LLM 后端） | 1173 → **192** token | 本地 stub 端点验证链路，未接外网 |
+| 前缀缓存命中 | **98.2%** | provider 上报，7,037 请求 / 95 会话，前缀中断 1 次 |
+
+```bash
+# 索引与检索
+ctxe stats
+ctxe search "插件适配结论" --limit 3
+ctxe pack "上次的结论" --budget 400 --min-score 0.6
+
+# 可逆压缩
+ctxe compress --query "上次的结论" --max-tokens 400     # stderr 给出 archive_id
+ctxe decompress <archive_id>                          # 逐字还原
+
+# 前缀缓存（读 DSH 会话日志里 provider 上报的 cacheReadTokens）
+ctxe cache --days 14
+
+# 测试
+PYTHONPATH=src python -m unittest discover -s tests -q   # 90 tests
+```
+
+两组数字值得单独说明：
+
+- **12.7s 冷建 / 0.65s 热启**是索引缓存带来的，不是语料变小——签名随块一起落盘，重启只补变化。
+- **98.2% 前缀缓存命中**是 provider 自己上报的，不是估算：`cacheRead / (input + cacheRead)`。
+  它证明"装配 + 压缩"没有把会话的 KV 缓存搞坏（95 个会话里只发生过 1 次前缀中断）。
+
 ## 目录
 
 ```
