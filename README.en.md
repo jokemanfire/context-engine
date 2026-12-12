@@ -63,7 +63,7 @@ their own documentation; this repository has not benchmarked them.
 | Project | What it solves | Core mechanism | Relationship to this engine |
 |---|---|---|---|
 | **context-engine (this repo)** | Which context goes to the model now, and how many tokens each gets | One `ContextChunk` + rank + near-dup suppression + hard budget + provenance | — |
-| [OpenViking](https://github.com/volcengine/OpenViking) | Everything an agent knows (resources, memory, skills, sessions) as one searchable context database | `viking://` virtual filesystem + L0/L1/L2 layered summaries, session auto-compression with memory extraction, VikingDB semantic search | **Same 'unify the context' goal**, but database/server-first and extraction-based; this engine is a library + assembler over human-maintained files |
+| [OpenViking](https://github.com/volcengine/OpenViking) | A context database: resources, memory, **skills** and sessions under `viking://` | Directory summaries (`.abstract.md` L0 / `.overview.md` L1 / source L2) + directory-scoped semantic search; sessions archive into editable Markdown memories | **Heavy positioning overlap.** The difference is form: it is a server (AGPLv3, needs an embedding model + VLM, plugins for 15 clients incl. DSH); this engine is a zero-dependency library that does no extraction, rewrites no request, and only ranks/assembles with a hard budget and file-level provenance |
 | [billion-context](https://github.com/ranxianglei/billion-context) | Keep long sessions inside the window | Proxy folds message ranges into summaries, prefix-cache friendly | It compresses **history**, this engine assembles **material**; stackable |
 | [Mem0](https://docs.mem0.ai/) | Remember facts across sessions | Extraction model → vector store + entity graph, single-pass ADD-only | Produces memory; feed its export as a `memory` source |
 | [Letta (MemGPT)](https://github.com/letta-ai/letta) | Self-editing memory for stateful agents | LLM-OS tiers: resident memory blocks + archival/recall stores | Produces memory blocks; this engine reads human-maintained files instead |
@@ -88,14 +88,26 @@ What this repository deliberately does not do: extract memory (hallucination ris
 lost provenance), ship a vector database (embeddings are an isolated plugin channel),
 or rewrite the model request (read-only MCP/CLI/HTTP, no proxy).
 
-**Versus OpenViking**: it turns context into a database — a `viking://` file tree with L0/L1/L2
-layered summaries, semantic search, and end-of-session compression that extracts long-term
-memory. The upside is an agent that tidies up after itself and accumulates across sessions; the
-cost is a server component, an LLM write, and memory entries that do not carry a file citation.
-This engine is the opposite trade: no database, no extraction, just ranking/deduping/budgeting
-files that already exist, so every block points back to a file and section. Pick this engine when
-the material already lives in files and must be auditable; pick OpenViking when you want the agent
-to grow memory by itself — or combine them, feeding its memory directory in as a `memory` source.
+**Versus OpenViking** — the closest one, and the overlap is real, so no hand-waving:
+it turns context into a **database** (`viking://` tree; resources, memories and skills are files;
+directories carry L0/L1/L2 summaries; committing a session archives it and extracts editable
+Markdown memories; retrieval scopes to a directory). Its sweet spot is an agent that tidies up
+after itself and gets better across sessions.
+
+This engine is a **library plus an assembler**: no extraction, no request rewriting, no server
+component — just ranking, dedupe and a hard budget over files that already exist, with provenance
+back to the file and section. Pick accordingly:
+
+| Constraint | Pick |
+|---|---|
+| Multi-user, admin surface, agent grows its own memory | **OpenViking** (it also has managed hosting and public benchmarks) |
+| Embed in an existing harness, zero deps, material already in files, auditability + hard budget | **this engine** |
+| A skill must run whole, never half | **this engine** (`fidelity=exact`) |
+| Both | combine: feed its `memories/`, `skills/` in as `memory`/`skills` sources |
+
+Honest gap: it has ~15 client plugins (DSH included), a Studio admin surface, DolphinBench 79.2%,
+multi-tenancy and ACLs; this repo has 90 tests and one deployment's measurements. **It wins on
+product completeness; this engine wins on embedding cost and auditability.**
 
 ## Measured on one real deployment (not a benchmark)
 
@@ -131,7 +143,7 @@ Two of these deserve a note:
 | Engine | Token savings (public claim) | Prompt cache | Restorable compression | What it optimises |
 |---|---|---|---|---|
 | **This repo** | pack **389 tok/request** (budget 400); **3.7×** cheaper than top-3 concatenation, **12.3×** than whole files | **98.2%** (provider-reported) | ✅ byte-exact `decompress(id)` | which material goes into one request |
-| [OpenViking](https://github.com/volcengine/OpenViking) | no unified token percentage; saves window via L0/L1/L2 layered reads + semantic search; tau2-bench experience memory +6.87pp (retail) / +11.87pp (airline) | n/a | ❌ (memory entries) | context database: organise, summarise, retrieve |
+| [OpenViking](https://github.com/volcengine/OpenViking) | layered on-demand reads (L0→L1→L2) + directory-scoped retrieval; DolphinBench 475/600 (79.2%, 33.6 s/task), LoCoMo/tau2-bench in its report | n/a | sessions are archived and readable, not byte-restorable by id | context database: organise, summarise, retrieve, evolve memory |
 | [billion-context](https://github.com/ranxianglei/billion-context) | **5×** (compression proxy) | **96–99%** (self-reported) | ✅ by range | keep long sessions inside the window |
 | [Mem0](https://arxiv.org/abs/2504.19413) | **>90%** vs full context, p95 latency −91% | n/a | ❌ | remember facts across sessions |
 | [Zep / Graphiti](https://arxiv.org/abs/2501.13956) | third-party: **−98.6%** tokens, 11× faster (DMR) | n/a | partial (temporal graph) | facts that change over time |

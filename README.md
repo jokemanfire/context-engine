@@ -341,7 +341,7 @@ error: protected group skill:context-engineering needs 236 tokens, 15 left (budg
 | 方案 | 解决什么 | 核心机制 | 和本引擎的关系 |
 |---|---|---|---|
 | **context-engine（本仓库）** | 这一次该给模型哪些上下文、各占多少 token | 统一 `ContextChunk` + 排序 + 近重复抑制 + 硬预算装配 + provenance | — |
-| [OpenViking](https://github.com/volcengine/OpenViking) | Agent 的全部上下文（资源/记忆/技能/会话）统一成可检索的"上下文数据库" | `viking://` 虚拟文件系统 + L0/L1/L2 分层摘要，会话自动压缩并抽取长期记忆，VikingDB 做语义检索 | **同为"统一上下文"**，但它是数据库/服务端范式且自动抽取；本引擎是库+装配器，记忆就是人维护的文件 |
+| [OpenViking](https://github.com/volcengine/OpenViking) | Agent 的上下文数据库：资源、记忆、**技能**、会话统一成 `viking://` 文件系统 | 目录摘要（`.abstract.md` L0 / `.overview.md` L1 / 原文 L2）+ 目录内语义检索；会话提交后归档并抽取 Markdown 记忆 | **定位高度重叠**。差别在形态：它是服务端（AGPLv3，需 embedding+VLM，15 个客户端插件含 DSH）；本引擎是零依赖库，不抽取、不改写请求，只做排序装配 + 硬预算 + 文件级溯源 |
 | [billion-context](https://github.com/ranxianglei/billion-context) | 长会话不爆窗 | 代理层把消息区间增量折叠成摘要，前缀缓存友好 | **压历史**；本引擎**装配资料**。二者的压缩可叠加 |
 | [Mem0](https://docs.mem0.ai/) | 跨会话记住事实 | 抽取模型 → 向量库 + 实体图，单遍 ADD-only，托管/自建都有 | **产出记忆**；本引擎把它的导出当成一个 `memory` 源 |
 | [Letta（MemGPT）](https://github.com/letta-ai/letta) | 有状态 agent 的自我编辑记忆 | LLM-OS 分层：常驻 memory blocks + 归档/回忆存储 | **发源于记忆分层**；本引擎不做自我编辑，只读人类维护的文件 |
@@ -360,11 +360,22 @@ error: protected group skill:context-engineering needs 236 tokens, 15 left (budg
 3. **预算是一条硬线，不是目标值。** 装配结果 `used_tokens <= budget_tokens` 是断言，装不下的块
    记 `reason=budget`，不静默截断；严格内容放不下直接 `ProtectionError`。
 
-**和 OpenViking 的差别**：它把上下文做成数据库——`viking://` 文件树 + L0/L1/L2 分层摘要 + 语义检索，
-会话结束自动压缩并抽取长期记忆，优势是"agent 自己会整理、跨会话越用越熟"；代价是一个服务端组件、
-一次 LLM 写入，以及记忆条目本身不带文件出处。本引擎正好相反：不落数据库、不抽取，只对**已有文件**
-排序、去重、卡预算，所以每一块都能指回文件与章节。**资料已经在文件里、且要可审计**选本引擎；
-**想让 agent 自己长记忆**选 OpenViking，两者也可以组合：它产出的记忆目录直接当一个 `memory` 源。
+**和 OpenViking 的差别**（这是定位最接近的一个，别指望一句"不一样"糊弄过去）：
+它把上下文做成**数据库**——`viking://` 文件树，资源/记忆/技能都是文件，目录带 L0/L1/L2 摘要，
+会话提交后归档并抽取成可编辑的 Markdown 记忆，检索按目录收窄。它的甜点是"agent 自己整理、越用越熟"。
+
+本引擎走的是**库 + 装配器**：不抽取、不改写请求、没有服务端组件，只对**已有文件**排序、去重、卡预算，
+每块都能指回文件与章节。所以：
+
+| 你的约束 | 选谁 |
+|---|---|
+| 要多人/多租户、要管理面、要"agent 自己长记忆" | **OpenViking**（它还有托管服务和公开基准） |
+| 嵌进已有 harness、零依赖、资料已在文件里、要审计和硬预算 | **本引擎** |
+| 技能必须整组执行、不能给半份 | **本引擎**（`fidelity=exact` 原子性） |
+| 两者都要 | 组合：用它的 `memories/`、`skills/` 目录当一个 `memory`/`skills` 源 |
+
+诚实的差距：它有约 15 个客户端插件（含 DSH）、Studio 管理面、DolphinBench 79.2% 这类公开成绩、
+多租户与 ACL；本引擎只有 90 个单测和一个真实部署的实测数字。**拼产品完整度我们不如它，拼嵌入成本与可审计性它不如我们。**
 
 ### 该选谁
 
@@ -429,7 +440,7 @@ PYTHONPATH=src python -m unittest discover -s tests -q   # 90 tests
 | 引擎 | 省 token（公开口径） | 前缀缓存 | 压缩可还原 | 它优化的目标 |
 |---|---|---|---|---|
 | **本仓库** | 装配包 **389 tok/次**（预算 400）；比 top-3 拼接省 **3.7×**，比整篇读文件省 **12.3×** | **98.2%**（provider 上报） | ✅ 字节级 `decompress(id)` | 一次请求该给哪些资料 |
-| [OpenViking](https://github.com/volcengine/OpenViking) | 无统一 token 百分比；靠 L0/L1/L2 分层读取 + 语义检索省窗口；tau2-bench 经验记忆 +6.87pp（retail）/ +11.87pp（airline） | 不涉及 | ❌（记忆条目） | 上下文数据库：组织、摘要、检索 |
+| [OpenViking](https://github.com/volcengine/OpenViking) | 按需分层读（L0→L1→L2）+ 目录级检索控制窗口；DolphinBench 475/600（79.2%，33.6s/题），LoCoMo、tau2-bench 见其报告 | 不涉及 | 会话归档可读，但非按 id 逐字还原 | 上下文数据库：组织、摘要、检索、记忆演化 |
 | [billion-context](https://github.com/ranxianglei/billion-context) | **5×**（压缩代理） | **96–99%**（自述） | ✅ 按区间解压 | 长会话不爆窗 |
 | [Mem0](https://arxiv.org/abs/2504.19413) | **>90%**（对比全量上下文），p95 延迟 −91% | 不涉及 | ❌ | 跨会话记住事实 |
 | [Zep / Graphiti](https://arxiv.org/abs/2501.13956) | 第三方评测称 **−98.6%** token、快 11×（DMR） | 不涉及 | 部分（时序图谱） | 事实随时间变化 |
