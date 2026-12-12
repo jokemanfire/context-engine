@@ -36,7 +36,7 @@ ctxe train --dataset data/ctx-sft.jsonl --dry-run
 
 ## Status
 
-90 tests, no runtime dependencies, no trained weights included.
+99 tests, no runtime dependencies, no trained weights included.
 Session transcripts support two granularities: `window` (default, N turns per
 chunk) and `line` (one chunk per JSONL line, append-only with stable ids).
 They are indexed incrementally: file `(mtime, size)` signatures,
@@ -162,6 +162,47 @@ concatenation 1,442 tok (3.7×); whole files 12.3× median (118× worst); compre
 **Prompt cache** (provider-reported, 7,037 requests / 95 sessions): **98.2%**, one prefix
 break. 97.85% vs 98.59% before/after disabling billion-context; 99.00% vs 98.62% in the same
 session-size bucket — inside workload noise, i.e. assembly and compression did **not** break it.
+
+## Built-in benchmark: `ctxe bench`
+
+Public leaderboards (DolphinBench and friends) measure an **agent with memory**
+finishing office tasks: real agent, real model, simulated apps, certified
+grader. That suite is not something this repository can run, and its numbers are
+not ours to quote.
+
+`ctxe bench` measures the half this engine is accountable for — offline,
+deterministic, reproducible:
+
+- 3 simulated users × N dated records (mail / calendar / doc / chat), Chinese text
+  with English identifiers;
+- one question per record, whose answer exists **only in the corpus and never in
+  the question** — the "fails without memory" property, re-checked every run
+  against an empty corpus (measures 0%);
+- grading by **provenance** (the file the record lives in), not by substring
+  anywhere — otherwise a shared name credits the wrong record;
+- same seed, same corpus, same numbers.
+
+```bash
+ctxe bench --per-persona 30 --budget 400
+ctxe bench --json --out bench.md
+ctxe bench --min-recall 0.9        # usable as a regression gate
+```
+
+Default run (seed 7, 30 records per user, budget 400):
+
+| metric | value |
+|---|---|
+| recall@1 / @3 / @5 | **61.3% / 88.0% / 96.0%** |
+| MRR | 0.744 |
+| **answer in pack** (within budget) | **100%** |
+| pack tokens (median) | 379 |
+| search latency (median) | 2.8 ms |
+| discrimination vs 20 unanswerable questions (AUC) | 1.000 |
+| recall with an empty corpus | **0%** |
+
+Not comparable with DolphinBench's 79.2%: that is an end-to-end agent pass rate
+under a different agent, model and grader. What is comparable here is whether the
+right fact lands inside the budget, how precisely, and at what token cost.
 
 ## DeepSeek Harness (dsh)
 
