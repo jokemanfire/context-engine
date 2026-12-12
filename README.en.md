@@ -167,11 +167,10 @@ session-size bucket — inside workload noise, i.e. assembly and compression did
 
 Public leaderboards (DolphinBench and friends) measure an **agent with memory**
 finishing office tasks: real agent, real model, simulated apps, certified
-grader. That suite is not something this repository can run, and its numbers are
-not ours to quote.
+grader, and they report an end-to-end task pass rate.
 
-`ctxe bench` measures the half this engine is accountable for — offline,
-deterministic, reproducible:
+`ctxe bench` measures the half this engine is responsible for — retrieval and
+assembly — offline, deterministically, reproducibly:
 
 - 3 simulated users × N dated records (mail / calendar / doc / chat), Chinese text
   with English identifiers;
@@ -200,9 +199,9 @@ Default run (seed 7, 30 records per user, budget 400):
 | discrimination vs 20 unanswerable questions (AUC) | 1.000 |
 | recall with an empty corpus | **0%** |
 
-Not comparable with DolphinBench's 79.2%: that is an end-to-end agent pass rate
-under a different agent, model and grader. What is comparable here is whether the
-right fact lands inside the budget, how precisely, and at what token cost.
+Different measurement object from a leaderboard's end-to-end pass rate, so the
+two are not compared here. What this run reports is whether the right fact lands
+inside the budget, how precisely, and at what token cost.
 
 ## DeepSeek Harness (dsh)
 
