@@ -230,6 +230,28 @@ def cmd_compress(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_bench(args: argparse.Namespace) -> int:
+    from ..bench import run_bench
+
+    report = run_bench(
+        seed=args.seed,
+        per_persona=args.per_persona,
+        budget=args.budget,
+        limit=args.limit,
+    )
+    if args.json:
+        _print(report.summary())
+    else:
+        sys.stdout.write(report.to_markdown())
+    if args.out:
+        target = Path(args.out).expanduser()
+        target.write_text(report.to_markdown(), encoding="utf-8")
+        print(f"wrote {target}", file=sys.stderr)
+    if args.details:
+        _print([r.as_dict() for r in report.results])
+    return 0 if report.recall_at.get(5, 0.0) >= args.min_recall else 1
+
+
 def cmd_cache(args: argparse.Namespace) -> int:
     from ..session_stats import cache_report
 
@@ -468,6 +490,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--strategy", action="append", help="retrieval strategy override (repeatable)")
     p.add_argument("--min-score", type=float, default=0.0, help="drop ranked chunks below this fused score")
     p.set_defaults(func=cmd_pack)
+
+    p = sub.add_parser("bench", parents=[_common()], help="run the offline retrieval benchmark")
+    p.add_argument("--seed", type=int, default=7)
+    p.add_argument("--per-persona", type=int, default=30, help="records per simulated user")
+    p.add_argument("--budget", type=int, default=400)
+    p.add_argument("--limit", type=int, default=None, help="cap the number of tasks")
+    p.add_argument("--min-recall", type=float, default=0.0, help="exit non-zero when recall@5 is below this")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--details", action="store_true", help="dump per-task results")
+    p.add_argument("--out", help="also write the markdown report here")
+    p.set_defaults(func=cmd_bench)
 
     p = sub.add_parser("cache", parents=[_common()], help="prompt-cache hit rate from DSH session logs")
     p.add_argument("--days", type=float, default=7.0)
