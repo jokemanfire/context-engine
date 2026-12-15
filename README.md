@@ -152,7 +152,8 @@ ctxe serve --host 0.0.0.0 --port 8787 --token "$CTXE_TOKEN"
 }
 ```
 
-暴露的工具：`context_search`、`context_assemble`、`context_compress`、`context_stats`。
+暴露的工具：`context_search`、`context_assemble`、`context_compress`、`context_decompress`、
+`context_archive_search`、`context_cache_report`、`context_stats`。
 
 ## 蒸馏成上下文小模型
 
@@ -547,7 +548,7 @@ DSH 用**每会话一个 append-only JSONL** 存历史（`session.v3.jsonl`：�
 
 ```bash
 # DSH 部署根 = 存放 session-log root 的目录；工作区用 DSH_WORKSPACE 或当前目录
-ctxe init --preset dsh --home ~/.dsh -o context-engine.toml
+ctxe init --preset dsh --home ~/.dsh --dir .
 ctxe -c context-engine.toml stats
 ctxe -c context-engine.toml pack "上次部署失败怎么排查" --budget 1200
 ```
@@ -579,12 +580,26 @@ ctxe -c context-engine.toml pack "上次部署失败怎么排查" --budget 1200
 }
 ```
 
-暴露的工具：`context_search`、`context_assemble`、`context_compress`、`context_stats` —— agent 可以在
+暴露的工具：`context_search`、`context_assemble`、`context_compress`、`context_decompress`、
+`context_archive_search`、`context_cache_report`、`context_stats` —— agent 可以在
 动手前先要一个带出处的上下文包，而不是自己 grep 历史。两种接法互不冲突：preset 负责「把 DSH 的资产
 索引进来」，MCP 负责「让 DSH 的 agent 按需取」。
 
 可运行的例子（DSH 的 manager 行 + 一次真实 initialize/tools/list/tools/call 记录）：
 [`examples/dsh-mcp/`](examples/dsh-mcp/)。
+
+### 作为 DSH 插件安装
+
+仓库里的 [`dsh-plugin/`](dsh-plugin/) 就是一个 DSH bundle。机器上有 Python 3.10+ 并装好本仓库的
+`ctxe` 后，安装引擎本体和 bundle：
+
+```bash
+pipx install git+https://github.com/jokemanfire/context-engine
+dsh plugin --profile web add github:jokemanfire/context-engine#path:/dsh-plugin
+```
+
+它是薄桥接：用 DSH 的 MCP client 启动 `ctxe mcp`，不包含引擎本体。`CTXE_BIN`、`CTXE_CONFIG`
+等配置见 [`dsh-plugin/README.md`](dsh-plugin/README.md)。PyPI 上同名的 `context-engine` 是另一个项目。
 
 不在范围内：改 DSH 的装配/压缩逻辑、双向写回、把 DSH 的 context 插件搬进本仓库。本仓库只做
 一种中间表示和一次装配，DSH 仍是它自己的运行时。

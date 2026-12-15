@@ -1,0 +1,9 @@
+# The bundle's Host row. It launches the Context Engine MCP server through the
+# official DSH MCP client, so installing the bundle adds the server without
+# hand-editing the profile's MCP entries.
+- insert:
+    - id: context-engine
+      name: ./index.js
+      config:
+        env:
+          CTXE_CONFIG: 'context-engine.toml'

@@ -212,7 +212,7 @@ events). The engine reads those logs as a `session` source; no DSH change needed
 ```bash
 # --home is the DSH deployment root that holds the session-log root;
 # the workspace comes from DSH_WORKSPACE or the current directory.
-ctxe init --preset dsh --home ~/.dsh -o context-engine.toml
+ctxe init --preset dsh --home ~/.dsh --dir .
 ctxe -c context-engine.toml stats
 ```
 
@@ -225,7 +225,8 @@ context.
 
 The other direction is to mount the engine as an MCP server for DSH agents
 (`ctxe mcp`), which exposes `context_search`, `context_assemble`,
-`context_compress` and `context_stats`. The preset indexes DSH's assets; the
+`context_compress`, `context_decompress`, `context_archive_search`,
+`context_cache_report` and `context_stats`. The preset indexes DSH's assets; the
 MCP server lets an agent ask for a cited pack on demand. Out of scope: changing
 DSH's assembly or compaction, write-back, or importing its context plugins —
 this repository keeps one intermediate representation and one assembler.
@@ -251,3 +252,18 @@ being read; malformed JSON or out-of-range fields get `400`; a known route with
 the wrong method gets `405`; unknown paths get `404`. `--access-log` writes one
 line per request to stderr, and binding a non-loopback address without a token
 prints a startup warning.
+
+### Install as a DSH plugin
+
+The repository ships a DSH bundle in [`dsh-plugin/`](dsh-plugin/). With Python
+3.10+ and a `ctxe` from this repository, install the engine and then the bundle:
+
+```bash
+pipx install git+https://github.com/jokemanfire/context-engine
+dsh plugin --profile web add github:jokemanfire/context-engine#path:/dsh-plugin
+```
+
+The bundle is a thin bridge: it starts `ctxe mcp` through DSH's MCP client and
+does not include the engine. See [`dsh-plugin/README.md`](dsh-plugin/README.md)
+for `CTXE_BIN`, `CTXE_CONFIG` and the other configuration options. The PyPI
+package named `context-engine` is a different project.
