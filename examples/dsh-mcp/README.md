@@ -29,7 +29,8 @@ examples/dsh-mcp/
 ```
 
 `dsh-mcp-manager` 会为每个条目挂一个 `dsh-mcp-client`，因此 `context_search` /
-`context_assemble` / `context_compress` / `context_stats` 会出现在能调用工具的 agent 的工具表里；
+`context_assemble` / `context_compress` / `context_decompress` / `context_archive_search` /
+`context_cache_report` / `context_stats` 会出现在能调用工具的 agent 的工具表里；
 `/mcp` 设置页可以看连接状态并 `probe` 这个 server。
 
 ## 2. 不装 DSH 也能先验一遍
@@ -46,7 +47,7 @@ PYTHONPATH=../../src python3 demo_client.py
 <- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"context-engine","version":"0.1.0"}}}
 -> {"jsonrpc":"2.0","method":"notifications/initialized"}
 -> {"jsonrpc":"2.0","id":2,"method":"tools/list"}
-<- tools: ['context_search', 'context_assemble', 'context_compress', 'context_stats']
+<- tools: ['context_search', 'context_assemble', 'context_compress', 'context_decompress', 'context_archive_search', 'context_cache_report', 'context_stats']
 -> {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"context_assemble","arguments":{"query":"上下文引擎如何控制预算","budget_tokens":400}}}
 <- {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"[context-pack] query=\"上下文引擎如何控制预算\" budget=400 used=264 chunks=2\n--- [session] session-2026-11-29 / window 1 ..."}]}}
 ```
