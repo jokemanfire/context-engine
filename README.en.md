@@ -100,7 +100,7 @@ ctxe train --dataset data/ctx-sft.jsonl --dry-run
 
 ## Status
 
-118 tests, no runtime dependencies, no trained weights included.
+150 tests, no runtime dependencies, no trained weights included.
 Session transcripts support two granularities: `window` (default, N turns per
 chunk) and `line` (one chunk per JSONL line, append-only with stable ids).
 They are indexed incrementally: file `(mtime, size)` signatures,
@@ -116,6 +116,157 @@ See `docs/ARCHITECTURE.md` and `docs/DISTILLATION.md`.
 
 Apache-2.0. Community proposal: `docs/PROPOSAL.md`.
 
+## How it relates to other context / memory systems
+
+One line: **memory systems decide what to remember; this engine decides what to send
+this turn.** They compose rather than compete — a memory system produces facts, this
+engine assembles them with skills, sessions and docs under one budget, and can name
+the file and section each block came from. Third-party descriptions below summarise
+their own documentation; this repository has not benchmarked them.
+
+| Project | What it solves | Core mechanism | Relationship to this engine |
+|---|---|---|---|
+| **context-engine (this repo)** | Which context goes to the model now, and how many tokens each gets | One `ContextChunk` + rank + near-dup suppression + hard budget + provenance | — |
+| [OpenViking](https://github.com/volcengine/OpenViking) | A context database: resources, memory, **skills** and sessions under `viking://` | Directory summaries (`.abstract.md` L0 / `.overview.md` L1 / source L2) + directory-scoped semantic search; sessions archive into editable Markdown memories | **Heavy positioning overlap.** The difference is form: it is a server (AGPLv3, needs an embedding model + VLM, plugins for 15 clients incl. DSH); this engine is a zero-dependency library that does no extraction, rewrites no request, and only ranks/assembles with a hard budget and file-level provenance |
+| [billion-context](https://github.com/ranxianglei/billion-context) | Keep long sessions inside the window | Proxy folds message ranges into summaries, prefix-cache friendly | It compresses **history**, this engine assembles **material**; stackable |
+| [Mem0](https://docs.mem0.ai/) | Remember facts across sessions | Extraction model → vector store + entity graph, single-pass ADD-only | Produces memory; feed its export as a `memory` source |
+| [Letta (MemGPT)](https://github.com/letta-ai/letta) | Self-editing memory for stateful agents | LLM-OS tiers: resident memory blocks + archival/recall stores | Produces memory blocks; this engine reads human-maintained files instead |
+| [Zep / Graphiti](https://github.com/getzep/graphiti) | Facts that change over time | Bi-temporal knowledge graph, real-time incremental updates | Owns temporal truth; this engine decides what enters the prompt |
+| [ACE](https://github.com/kayba-ai/agentic-context-engine) | Agents that improve from feedback | Evolving in-context Skillbook | Produces skills; load a skillbook as a `skills` source |
+
+Three differences that matter:
+
+1. **Extraction vs assembly.** Mem0/Letta/Zep/OpenViking spend an LLM call writing memory
+   (extract, merge, resolve conflicts). This engine does not extract: memory is
+   markdown, so what changed and where it came from stay visible. The cost is manual
+   upkeep; the benefit is that no model can invent a memory you never wrote.
+2. **A skill is a procedure, not a paragraph.** Pipeline-shaped memory layers have no
+   notion of a skill. Here `SKILL.md` is `fidelity=exact`: assembled whole or dropped
+   whole, and dropped outright when its declared tools are unavailable — never a
+   half-runnable procedure.
+3. **The budget is an assertion, not a target.** `used_tokens <= budget_tokens`;
+   blocks that do not fit carry `reason=budget` instead of being truncated, and strict
+   content that cannot fit raises `ProtectionError`.
+
+What this repository deliberately does not do: extract memory (hallucination risk,
+lost provenance), ship a vector database (embeddings are an isolated plugin channel),
+or rewrite the model request (read-only MCP/CLI/HTTP, no proxy).
+
+**Versus OpenViking** — the closest one, and the overlap is real, so no hand-waving:
+it turns context into a **database** (`viking://` tree; resources, memories and skills are files;
+directories carry L0/L1/L2 summaries; committing a session archives it and extracts editable
+Markdown memories; retrieval scopes to a directory). Its sweet spot is an agent that tidies up
+after itself and gets better across sessions.
+
+This engine is a **library plus an assembler**: no extraction, no request rewriting, no server
+component — just ranking, dedupe and a hard budget over files that already exist, with provenance
+back to the file and section. Pick accordingly:
+
+| Constraint | Pick |
+|---|---|
+| Multi-user, admin surface, agent grows its own memory | **OpenViking** (it also has managed hosting and public benchmarks) |
+| Embed in an existing harness, zero deps, material already in files, auditability + hard budget | **this engine** |
+| A skill must run whole, never half | **this engine** (`fidelity=exact`) |
+| Both | combine: feed its `memories/`, `skills/` in as `memory`/`skills` sources |
+
+Honest gap: it has ~15 client plugins (DSH included), a Studio admin surface, DolphinBench 79.2%,
+multi-tenancy and ACLs; this repo has 90 tests and one deployment's measurements. **It wins on
+product completeness; this engine wins on embedding cost and auditability.**
+
+## Measured on one real deployment (not a benchmark)
+
+One dev machine, one real corpus: DSH session transcripts + an internal knowledge
+base + 36 skills + local profile config. Numbers below are measured on that
+deployment, not a cross-project benchmark; a different corpus or machine moves
+them.
+
+| Metric | Value | Conditions |
+|---|---|---|
+| Corpus | **4,586 chunks / 2.58M tokens** | session 1966 / docs 2015 / skills 600 / config 5 |
+| Cold index | 12.7s | 162 zstd session logs decompressed + full chunking |
+| Warm start (cached) | **0.65s** | only files whose `(mtime, size)` changed (`--state`) |
+| Single search | ≈1.0s | bm25 + entity, RRF fusion |
+| Assemble a pack | 1.5s | 2400-char windows, dedupe capped at top-400 |
+| Entity index build | 3.39s | 4,586 chunks / 205k entities (was 8.15s / 337k) |
+| Compress (extractive) | 1108 → **389** tokens | session pack, 27% kept |
+| Restore | byte-identical | `decompress(id) == original` |
+| Compression fidelity | `fact_recall` 0.66 / 0.28 | session pack / dense table doc — the extractive ceiling |
+| Compress (LLM backend) | 1173 → **192** tokens | local stub endpoint, no external network |
+| Prompt-cache hit | **98.2%** | provider-reported, 7,037 requests over 95 sessions, 1 prefix break |
+
+Two of these deserve a note:
+
+- **12.7s cold / 0.65s warm** comes from the persisted index cache (file signatures
+  travel with the chunks), not from a smaller corpus.
+- **98.2% prompt-cache hit** is provider-reported (`cacheRead / (input + cacheRead)`),
+  which is the evidence that assembling and compressing did not break the session's
+  KV cache: one prefix break across 95 sessions.
+
+### Key metrics: against other context engines
+
+| Engine | Token savings (public claim) | Prompt cache | Restorable compression | What it optimises |
+|---|---|---|---|---|
+| **This repo** | pack **389 tok/request** (budget 400); **3.7×** cheaper than top-3 concatenation, **12.3×** than whole files | **98.2%** (provider-reported) | ✅ byte-exact `decompress(id)` | which material goes into one request |
+| [OpenViking](https://github.com/volcengine/OpenViking) | layered on-demand reads (L0→L1→L2) + directory-scoped retrieval; DolphinBench 475/600 (79.2%, 33.6 s/task), LoCoMo/tau2-bench in its report | n/a | sessions are archived and readable, not byte-restorable by id | context database: organise, summarise, retrieve, evolve memory |
+| [billion-context](https://github.com/ranxianglei/billion-context) | **5×** (compression proxy) | **96–99%** (self-reported) | ✅ by range | keep long sessions inside the window |
+| [Mem0](https://arxiv.org/abs/2504.19413) | **>90%** vs full context, p95 latency −91% | n/a | ❌ | remember facts across sessions |
+| [Zep / Graphiti](https://arxiv.org/abs/2501.13956) | third-party: **−98.6%** tokens, 11× faster (DMR) | n/a | partial (temporal graph) | facts that change over time |
+| [Letta (MemGPT)](https://github.com/letta-ai/letta) | no unified token metric | n/a | ❌ | self-editing agent memory |
+| [ACE](https://arxiv.org/abs/2510.04618) | no token metric; AppWorld +10.6%, latency −86.9% | n/a | ❌ | improve from execution feedback |
+
+The row for this repo is **measured on a deployment**; the others are the public numbers from
+their own papers/READMEs — this repository has not benchmarked them. The measures differ
+(proxy compression / full-context comparison / assembly / memory extraction), so only ratios
+inside one row are comparable.
+
+**This repo, raw numbers** (same 10 queries, budget 400): pack median **389 tok**; top-3
+concatenation 1,442 tok (3.7×); whole files 12.3× median (118× worst); compression
+1108→389 extractive, 1173→192 via the `llm` backend.
+
+**Prompt cache** (provider-reported, 7,037 requests / 95 sessions): **98.2%**, one prefix
+break. 97.85% vs 98.59% before/after disabling billion-context; 99.00% vs 98.62% in the same
+session-size bucket — inside workload noise, i.e. assembly and compression did **not** break it.
+
+## Built-in benchmark: `ctxe bench`
+
+Public leaderboards (DolphinBench and friends) measure an **agent with memory**
+finishing office tasks: real agent, real model, simulated apps, certified
+grader, and they report an end-to-end task pass rate.
+
+`ctxe bench` measures the half this engine is responsible for — retrieval and
+assembly — offline, deterministically, reproducibly:
+
+- 3 simulated users × N dated records (mail / calendar / doc / chat), Chinese text
+  with English identifiers;
+- one question per record, whose answer exists **only in the corpus and never in
+  the question** — the "fails without memory" property, re-checked every run
+  against an empty corpus (measures 0%);
+- grading by **provenance** (the file the record lives in), not by substring
+  anywhere — otherwise a shared name credits the wrong record;
+- same seed, same corpus, same numbers.
+
+```bash
+ctxe bench --per-persona 30 --budget 400
+ctxe bench --json --out bench.md
+ctxe bench --min-recall 0.9        # usable as a regression gate
+```
+
+Default run (seed 7, 30 records per user, budget 400):
+
+| metric | value |
+|---|---|
+| recall@1 / @3 / @5 | **61.3% / 88.0% / 96.0%** |
+| MRR | 0.744 |
+| **answer in pack** (within budget) | **100%** |
+| pack tokens (median) | 379 |
+| search latency (median) | 2.8 ms |
+| discrimination vs 20 unanswerable questions (AUC) | 1.000 |
+| recall with an empty corpus | **0%** |
+
+Different measurement object from a leaderboard's end-to-end pass rate, so the
+two are not compared here. What this run reports is whether the right fact lands
+inside the budget, how precisely, and at what token cost.
+
 ## DeepSeek Harness (dsh)
 
 DSH stores each session as an append-only JSONL log (`session.v3.jsonl`: a header
@@ -125,7 +276,7 @@ events). The engine reads those logs as a `session` source; no DSH change needed
 ```bash
 # --home is the DSH deployment root that holds the session-log root;
 # the workspace comes from DSH_WORKSPACE or the current directory.
-ctxe init --preset dsh --home ~/.dsh -o context-engine.toml
+ctxe init --preset dsh --home ~/.dsh --dir .
 ctxe -c context-engine.toml stats
 ```
 
@@ -138,7 +289,9 @@ context.
 
 The other direction is to mount the engine as an MCP server for DSH agents
 (`ctxe mcp`), which exposes `context_search`, `context_assemble`,
-`context_compress`, `context_stats` and `context_sources`. The preset indexes DSH's assets; the
+`context_compress`, `context_decompress`, `context_archive_search`,
+`context_cache_report`, `context_stats`, `context_sources` and `context_feedback`.
+The preset indexes DSH's assets; the
 MCP server lets an agent ask for a cited pack on demand. Out of scope: changing
 DSH's assembly or compaction, write-back, or importing its context plugins —
 this repository keeps one intermediate representation and one assembler.
@@ -183,3 +336,18 @@ fingerprint and falls back to a full scan that rewrites the cache. A corrupt,
 read-only or unwritable cache falls back silently: it is an optimization, never
 a correctness dependency. After an incremental refresh (`serve --watch`,
 `/v1/reindex`) the new state is written back for the next process.
+
+### Install as a DSH plugin
+
+The repository ships a DSH bundle in [`dsh-plugin/`](dsh-plugin/). With Python
+3.10+ and a `ctxe` from this repository, install the engine and then the bundle:
+
+```bash
+pipx install git+https://github.com/jokemanfire/context-engine
+dsh plugin --profile web add github:jokemanfire/context-engine#path:/dsh-plugin
+```
+
+The bundle is a thin bridge: it starts `ctxe mcp` through DSH's MCP client and
+does not include the engine. See [`dsh-plugin/README.md`](dsh-plugin/README.md)
+for `CTXE_BIN`, `CTXE_CONFIG` and the other configuration options. The PyPI
+package named `context-engine` is a different project.

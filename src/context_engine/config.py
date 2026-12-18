@@ -12,6 +12,7 @@ try:  # Python >= 3.11
 except ModuleNotFoundError:  # pragma: no cover - Python 3.10
     import tomli as tomllib  # type: ignore[no-redef]
 
+from .compressors import CompressSpec
 from .evolution import EvolutionConfig
 from .ir import SourceClass
 from .rank import DEFAULT_KIND_WEIGHTS, DEFAULT_MIX
@@ -120,6 +121,15 @@ class EngineConfig:
     #: Optional SQLite file that caches the last published chunk list, so a
     #: restart only rescans files whose (mtime, size) changed.
     cache_path: str | None = None
+    # How many ranked chunks assemble() feeds into near-duplicate suppression.
+    # The greedy packer can never place more than budget/12 chunks, so deduping
+    # the whole corpus is wasted O(n^2) work on large indexes (local patch).
+    dedupe_candidates: int = 400
+    # Where compressed context originals are kept so they can be restored.
+    # Empty disables the archive (compress stays one-way, like upstream).
+    archive_dir: str = ""
+    # Which backend compresses (heuristic | llm | command | checkpoint path).
+    compress: CompressSpec = field(default_factory=CompressSpec)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "EngineConfig":
@@ -127,6 +137,12 @@ class EngineConfig:
         for key in ("budget_tokens", "dup_threshold", "half_life_days"):
             if key in data:
                 setattr(cfg, key, float(data[key]) if key != "budget_tokens" else int(data[key]))
+        if "dedupe_candidates" in data:
+            cfg.dedupe_candidates = int(data["dedupe_candidates"])
+        if "archive_dir" in data:
+            cfg.archive_dir = str(data["archive_dir"])
+        if isinstance(data.get("compress"), dict):
+            cfg.compress = CompressSpec.from_dict(data["compress"])
         if "auto_refresh" in data:
             cfg.auto_refresh = bool(data["auto_refresh"])
         if "auto_refresh_static" in data:
@@ -154,6 +170,9 @@ class EngineConfig:
             "auto_refresh": self.auto_refresh,
             "auto_refresh_static": self.auto_refresh_static,
             "refresh_interval_seconds": self.refresh_interval_seconds,
+            "dedupe_candidates": self.dedupe_candidates,
+            "archive_dir": self.archive_dir,
+            "compress": self.compress.to_dict(),
             **({"cache_path": self.cache_path} if self.cache_path else {}),
         }
 

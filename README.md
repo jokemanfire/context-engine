@@ -169,7 +169,9 @@ cache_path = "/var/lib/ctxe/index.sqlite"   # 或命令行 --cache /var/lib/ctxe
 }
 ```
 
-暴露的工具：`context_search`、`context_assemble`、`context_compress`、`context_stats`、`context_sources`。单行 JSON-RPC 超过 8 MB 会直接回 `-32600 request too large` 并继续读下一行，不会把整行缓进内存。
+暴露的工具：`context_search`、`context_assemble`、`context_compress`、`context_decompress`、
+`context_archive_search`、`context_cache_report`、`context_stats`、`context_sources`、`context_feedback`。
+单行 JSON-RPC 超过 8 MB 会直接回 `-32600 request too large` 并继续读下一行，不会把整行缓进内存。
 
 ## 蒸馏成上下文小模型
 
@@ -397,6 +399,176 @@ path = "~/.context-engine/evolution.json"   # 状态文件；不给就放索引�
 4. **接口零业务逻辑**：CLI / HTTP / MCP 只做参数转换，行为差异必须回到引擎配置里。
 5. **差异即策略**：新增一种上下文，先想清楚它的 `kind / scope / priority / 生命周期`，而不是新建一套系统。
 
+## 和其他「上下文 / 记忆」方案的关系
+
+一句话：**别人解决「记住什么」，本引擎解决「这一次该给什么」。**
+
+它们不冲突。记忆系统负责把事实沉淀下来、抽取、合并、处理时间；本引擎负责在一次请求里，
+把记忆、技能、会话、文档放在**同一个预算**下排序、去重、装配，并且说得出每一段的出处。
+下表的第三方描述按其文档/论文自述整理，本仓库没有替它们跑基准。
+
+| 方案 | 解决什么 | 核心机制 | 和本引擎的关系 |
+|---|---|---|---|
+| **context-engine（本仓库）** | 这一次该给模型哪些上下文、各占多少 token | 统一 `ContextChunk` + 排序 + 近重复抑制 + 硬预算装配 + provenance | — |
+| [OpenViking](https://github.com/volcengine/OpenViking) | Agent 的上下文数据库：资源、记忆、**技能**、会话统一成 `viking://` 文件系统 | 目录摘要（`.abstract.md` L0 / `.overview.md` L1 / 原文 L2）+ 目录内语义检索；会话提交后归档并抽取 Markdown 记忆 | **定位高度重叠**。差别在形态：它是服务端（AGPLv3，需 embedding+VLM，15 个客户端插件含 DSH）；本引擎是零依赖库，不抽取、不改写请求，只做排序装配 + 硬预算 + 文件级溯源 |
+| [billion-context](https://github.com/ranxianglei/billion-context) | 长会话不爆窗 | 代理层把消息区间增量折叠成摘要，前缀缓存友好 | **压历史**；本引擎**装配资料**。二者的压缩可叠加 |
+| [Mem0](https://docs.mem0.ai/) | 跨会话记住事实 | 抽取模型 → 向量库 + 实体图，单遍 ADD-only，托管/自建都有 | **产出记忆**；本引擎把它的导出当成一个 `memory` 源 |
+| [Letta（MemGPT）](https://github.com/letta-ai/letta) | 有状态 agent 的自我编辑记忆 | LLM-OS 分层：常驻 memory blocks + 归档/回忆存储 | **发源于记忆分层**；本引擎不做自我编辑，只读人类维护的文件 |
+| [Zep / Graphiti](https://github.com/getzep/graphiti) | 事实随时间变化 | 双时态知识图谱，实时增量更新，混合检索 | **管时序真相**；本引擎管"这一轮取哪几块"，可按需接它的检索 |
+| [ACE](https://github.com/kayba-ai/agentic-context-engine) | 让 agent 从执行反馈中变强 | 维护自演化 Skillbook，在上下文里增量更新策略 | **产出技能**；本引擎把 skillbook 当 `skills` 源来按预算装载 |
+| 框架自带 memory / auto-compaction | 不丢历史、省 token | 摘要压缩 + 截断 | 本引擎可读它们的落盘日志作为 `session` 源 |
+
+### 三条本质区别
+
+1. **记忆抽取向 vs 检索装配向。** Mem0/Letta/Zep/OpenViking 的核心是一次 LLM 写入（抽取、合并、消解冲突）；
+   本引擎**不抽取**——记忆就是 markdown，改没改、谁改的、出自哪一节都看得见。
+   代价是需要人维护，收益是不会被模型"编"出一条你没写过的记忆。
+2. **技能是过程，不是段落。** 上面方案里没有"技能"这个概念。本引擎把 `SKILL.md` 当**过程**处理：
+   `fidelity=exact` 整组进退，可用工具不匹配就整组不装配——宁可说"没有这个技能"，
+   也不给模型半份流程。
+3. **预算是一条硬线，不是目标值。** 装配结果 `used_tokens <= budget_tokens` 是断言，装不下的块
+   记 `reason=budget`，不静默截断；严格内容放不下直接 `ProtectionError`。
+
+**和 OpenViking 的差别**（这是定位最接近的一个，别指望一句"不一样"糊弄过去）：
+它把上下文做成**数据库**——`viking://` 文件树，资源/记忆/技能都是文件，目录带 L0/L1/L2 摘要，
+会话提交后归档并抽取成可编辑的 Markdown 记忆，检索按目录收窄。它的甜点是"agent 自己整理、越用越熟"。
+
+本引擎走的是**库 + 装配器**：不抽取、不改写请求、没有服务端组件，只对**已有文件**排序、去重、卡预算，
+每块都能指回文件与章节。所以：
+
+| 你的约束 | 选谁 |
+|---|---|
+| 要多人/多租户、要管理面、要"agent 自己长记忆" | **OpenViking**（它还有托管服务和公开基准） |
+| 嵌进已有 harness、零依赖、资料已在文件里、要审计和硬预算 | **本引擎** |
+| 技能必须整组执行、不能给半份 | **本引擎**（`fidelity=exact` 原子性） |
+| 两者都要 | 组合：用它的 `memories/`、`skills/` 目录当一个 `memory`/`skills` 源 |
+
+诚实的差距：它有约 15 个客户端插件（含 DSH）、Studio 管理面、DolphinBench 79.2% 这类公开成绩、
+多租户与 ACL；本引擎只有 90 个单测和一个真实部署的实测数字。**拼产品完整度我们不如它，拼嵌入成本与可审计性它不如我们。**
+
+### 该选谁
+
+| 你的问题 | 建议 |
+|---|---|
+| 跨会话记住用户偏好、事实变更 | Mem0 / Zep（时序）/ Letta |
+| 会话太长必须压 | billion-context（或宿主自带 compaction） |
+| 让 agent 越做越会做 | ACE（skillbook） |
+| 一次请求里同时要"文档 + 技能 + 历史 + 配置"，还要溯源和预算 | **本引擎** |
+| 全都要 | 组合：记忆/技能由上面系统产出，**由本引擎统一装配**（两三条 source 配置的事） |
+
+### 本仓库刻意不做
+
+- **不做记忆抽取**：抽取即引入幻觉风险，且无法回答"这条记忆原本写在哪"。
+- **不建向量库**：内置词法 + 实体图，真 embedding 走插件接口；向量不可审计，默认不引入。
+- **不改写请求链路**：只读 MCP / CLI / HTTP，不做代理；出问题只查一个进程，不改变你的 provider 流量。
+
+## 实测数据（一次真实部署，非基准）
+
+一台开发机、一套真实语料：DSH 的会话日志 + 内部知识库 + 36 个技能 + 本机 profile 配置。
+下面是这套部署上的**实测值**，不是各方案横向基准；换语料、换机器都会变。
+
+| 指标 | 数值 | 条件 |
+|---|---|---|
+| 语料规模 | **4,586 chunks / 258 万 token** | 会话 1966 / 文档 2015 / 技能 600 / 配置 5 |
+| 冷建索引 | 12.7s | 解压 162 个 zstd 会话 + 全量分块 |
+| 带缓存热启 | **0.65s** | 只补 `(mtime, size)` 变了的文件（`--state`） |
+| 单次检索 | ≈1.0s | bm25 + entity，RRF 融合 |
+| 装配 pack | 1.5s | 2400 字窗口、去重限 top-400 |
+| entity 建图 | 3.39s | 4,586 chunks / 20.5 万实体（优化前 8.15s / 33.7 万） |
+| 压缩（抽取式） | 1108 → **389** token | 会话包，27% 保留 |
+| 压缩还原 | 与原文字节一致 | `decompress(id) == 原文` |
+| 压缩保真 | `fact_recall` 0.66 / 0.28 | 会话包 / 密集表格文档（抽取式的天花板） |
+| 压缩（LLM 后端） | 1173 → **192** token | 本地 stub 端点验证链路，未接外网 |
+| 前缀缓存命中 | **98.2%** | provider 上报，7,037 请求 / 95 会话，前缀中断 1 次 |
+
+```bash
+# 索引与检索
+ctxe stats
+ctxe search "插件适配结论" --limit 3
+ctxe pack "上次的结论" --budget 400 --min-score 0.6
+
+# 可逆压缩
+ctxe compress --query "上次的结论" --max-tokens 400     # stderr 给出 archive_id
+ctxe decompress <archive_id>                          # 逐字还原
+
+# 前缀缓存（读 DSH 会话日志里 provider 上报的 cacheReadTokens）
+ctxe cache --days 14
+
+# 测试
+PYTHONPATH=src python -m unittest discover -s tests -q   # 90 tests
+```
+
+两组数字值得单独说明：
+
+- **12.7s 冷建 / 0.65s 热启**是索引缓存带来的，不是语料变小——签名随块一起落盘，重启只补变化。
+- **98.2% 前缀缓存命中**是 provider 自己上报的，不是估算：`cacheRead / (input + cacheRead)`。
+  它证明"装配 + 压缩"没有把会话的 KV 缓存搞坏（95 个会话里只发生过 1 次前缀中断）。
+
+### 关键指标：和其他上下文引擎对比
+
+| 引擎 | 省 token（公开口径） | 前缀缓存 | 压缩可还原 | 它优化的目标 |
+|---|---|---|---|---|
+| **本仓库** | 装配包 **389 tok/次**（预算 400）；比 top-3 拼接省 **3.7×**，比整篇读文件省 **12.3×** | **98.2%**（provider 上报） | ✅ 字节级 `decompress(id)` | 一次请求该给哪些资料 |
+| [OpenViking](https://github.com/volcengine/OpenViking) | 按需分层读（L0→L1→L2）+ 目录级检索控制窗口；DolphinBench 475/600（79.2%，33.6s/题），LoCoMo、tau2-bench 见其报告 | 不涉及 | 会话归档可读，但非按 id 逐字还原 | 上下文数据库：组织、摘要、检索、记忆演化 |
+| [billion-context](https://github.com/ranxianglei/billion-context) | **5×**（压缩代理） | **96–99%**（自述） | ✅ 按区间解压 | 长会话不爆窗 |
+| [Mem0](https://arxiv.org/abs/2504.19413) | **>90%**（对比全量上下文），p95 延迟 −91% | 不涉及 | ❌ | 跨会话记住事实 |
+| [Zep / Graphiti](https://arxiv.org/abs/2501.13956) | 第三方评测称 **−98.6%** token、快 11×（DMR） | 不涉及 | 部分（时序图谱） | 事实随时间变化 |
+| [Letta（MemGPT）](https://github.com/letta-ai/letta) | 无统一 token 指标 | 不涉及 | ❌ | agent 自我编辑记忆 |
+| [ACE](https://arxiv.org/abs/2510.04618) | 无 token 指标；AppWorld +10.6%、延迟 −86.9% | 不涉及 | ❌ | 从执行反馈中变强 |
+
+本仓库那一行是**本机实测**；其余按各自论文/README 的公开数字，本仓库没有替它们跑基准。
+各家口径不同（代理压缩 / 全量对比 / 装配 / 记忆抽取），**跨行只能看同一行内的相对值**。
+
+**本仓库原始数据（同一批 10 个查询，预算 400）**
+
+| 取法 | 中位数 | 相对装配包 |
+|---|---|---|
+| 装配包 `used_tokens` | **389 tok** | 1× |
+| top-3 直接拼接（不装配不去重） | 1,442 tok | 省 3.7× |
+| 命中文件整篇读入（文档类） | — | 中位 12.3×，最坏 118× |
+| 压缩（抽取式 / `llm` 后端） | 1108→389 / 1173→192 | 35% / 16% |
+
+**前缀缓存（provider 上报，7,037 请求 / 95 会话）：98.2%，前缀中断 1 次。**
+停用 billion-context 前后分别为 97.85% 与 98.59%，同规模会话 99.00% 与 98.62%——
+差异在负载噪声内，说明装配与压缩**没有破坏**会话前缀缓存。
+
+### 自带基准：`ctxe bench`
+
+公开榜单（DolphinBench 之类）测的是**带记忆的 agent 完成办公任务**：真 agent、真模型、模拟应用、
+人工认证的评分器，指标是端到端任务通过率。
+
+`ctxe bench` 测的是这个引擎负责的那一半——检索与装配，**离线、确定性、可复现**：
+
+- 生成 3 个模拟用户 × N 条带日期的邮件/日程/文档/聊天记录（中文 + 英文编号）；
+- 每条记录出一道题，答案只存在于语料里、**绝不出现在问题里**（这就是"没有记忆就答不出"的证明，
+  每次运行都会用空语料复核一遍，实测 0%）；
+- 评分按 **provenance** 比对文件出处，不是在全文里找子串——否则重名会把别的记录算成命中；
+- 同一 seed 同一份语料同一组数字。
+
+```bash
+ctxe bench --per-persona 30 --budget 400        # 表格报告
+ctxe bench --json --out bench.md                # 机器可读 + 落盘
+ctxe bench --min-recall 0.9                     # 当回归门禁用（低于阈值 exit 1）
+```
+
+默认配置（seed 7、每人 30 条、预算 400）的实测：
+
+| 指标 | 值 |
+|---|---|
+| recall@1 / @3 / @5 | **61.3% / 88.0% / 96.0%** |
+| MRR | 0.744 |
+| **答案进包率**（预算内装配是否真的含答案） | **100%** |
+| 装配包 token 中位数 | 379 |
+| 单次检索延迟中位数 | 2.8 ms |
+| 对 20 个"语料答不出"的问题的区分度（AUC） | 1.000 |
+| 空语料下的召回 | **0%** |
+
+按问题类型看召回@5：code / date / room 100%，owner 91.2%。
+
+**口径说明**：这是合成语料上的检索+装配成绩。DolphinBench 一类榜单的指标是端到端 agent
+任务通过率，两者的测量对象不同，不作横向对照。这里能说明的是：给定正确的资料库，答案能不能
+进预算内的包、进得有多准、代价多少 token。
+
 ## 目录
 
 ```
@@ -427,7 +599,8 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 覆盖：IR 往返、分块、四类 source、排序、去重、预算、截断、持久化、HTTP、MCP 全链路、蒸馏数据、压缩指标；
 以及技能原子性、工具/资源解析与可用工具过滤、`ProtectionError`、`allow-overflow`、代码块保留与
 `verify_preservation` 零丢失校验。检索契约、实体关联、融合排序与插件加载。增量刷新：追加/修改/删除、
-自动刷新节流、行级 append-only、静态/动态源分类与过滤、按类增量刷新、可选自进化。共 118 个测试。
+自动刷新节流、行级 append-only；可逆压缩归档与模型后端契约；DSH 会话 zstd 读取；provider 上报的前缀缓存命中率；离线基准自身的确定性；
+静态/动态源分类与过滤、按类增量刷新、可选自进化。共 150 个测试。
 
 ## 现状与边界
 
@@ -444,7 +617,7 @@ DSH 用**每会话一个 append-only JSONL** 存历史（`session.v3.jsonl`：�
 
 ```bash
 # DSH 部署根 = 存放 session-log root 的目录；工作区用 DSH_WORKSPACE 或当前目录
-ctxe init --preset dsh --home ~/.dsh -o context-engine.toml
+ctxe init --preset dsh --home ~/.dsh --dir .
 ctxe -c context-engine.toml stats
 ctxe -c context-engine.toml pack "上次部署失败怎么排查" --budget 1200
 ```
@@ -476,12 +649,26 @@ ctxe -c context-engine.toml pack "上次部署失败怎么排查" --budget 1200
 }
 ```
 
-暴露的工具：`context_search`、`context_assemble`、`context_compress`、`context_stats` —— agent 可以在
+暴露的工具：`context_search`、`context_assemble`、`context_compress`、`context_decompress`、
+`context_archive_search`、`context_cache_report`、`context_stats` —— agent 可以在
 动手前先要一个带出处的上下文包，而不是自己 grep 历史。两种接法互不冲突：preset 负责「把 DSH 的资产
 索引进来」，MCP 负责「让 DSH 的 agent 按需取」。
 
 可运行的例子（DSH 的 manager 行 + 一次真实 initialize/tools/list/tools/call 记录）：
 [`examples/dsh-mcp/`](examples/dsh-mcp/)。
+
+### 作为 DSH 插件安装
+
+仓库里的 [`dsh-plugin/`](dsh-plugin/) 就是一个 DSH bundle。机器上有 Python 3.10+ 并装好本仓库的
+`ctxe` 后，安装引擎本体和 bundle：
+
+```bash
+pipx install git+https://github.com/jokemanfire/context-engine
+dsh plugin --profile web add github:jokemanfire/context-engine#path:/dsh-plugin
+```
+
+它是薄桥接：用 DSH 的 MCP client 启动 `ctxe mcp`，不包含引擎本体。`CTXE_BIN`、`CTXE_CONFIG`
+等配置见 [`dsh-plugin/README.md`](dsh-plugin/README.md)。PyPI 上同名的 `context-engine` 是另一个项目。
 
 不在范围内：改 DSH 的装配/压缩逻辑、双向写回、把 DSH 的 context 插件搬进本仓库。本仓库只做
 一种中间表示和一次装配，DSH 仍是它自己的运行时。
