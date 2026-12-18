@@ -122,7 +122,7 @@ curl -s localhost:8787/v1/assemble -H 'content-type: application/json' \
   -d '{"query":"预算如何控制","budget":600}' | jq -r .text
 ```
 
-`/v1/search`、`/v1/assemble`、`/v1/compress`、`/v1/distill/dataset`、`/v1/stats`、`/v1/reindex`。
+`/v1/search`、`/v1/assemble`、`/v1/compress`、`/v1/distill/dataset`、`/v1/stats`、`/v1/reindex`、`/metrics`。
 
 #### 生产部署
 
@@ -135,9 +135,26 @@ ctxe serve --host 0.0.0.0 --port 8787 --token "$CTXE_TOKEN"
 
 - 除 `/healthz`、`/v1/health` 外，所有路由要求 `Authorization: Bearer <token>`，比较用常量时间；未带或错误返回 `401` + `WWW-Authenticate`。
 - CORS 默认关闭；要给浏览器控制台用时显式 `--allow-origin https://console.example`（同时放行 `OPTIONS` 预检）。
-- 请求体上限 2 MB（超出 `413`，不读入内存）；非法 JSON、`limit` 之类字段类型/范围不对给 `400`；已知路径用错方法给 `405`；未知路径 `404`。
+- 请求体上限默认 2 MB，可用 `--max-body` 调整（超出 `413`，不读入内存）；非法 JSON、`limit` 之类字段类型/范围不对给 `400`；已知路径用错方法给 `405`；未知路径 `404`。
 - `--access-log` 每条请求打一行到 stderr（`<addr> <method> <path> <status>`）。
+- **`/metrics`** 输出 Prometheus 文本格式：`ctxe_chunks`、`ctxe_requests_total`、`ctxe_responses_total{status=...}`、`ctxe_request_duration_seconds_sum/count`、`ctxe_inflight`（和其余路由一样要 token）。
+- 连接空闲 30 秒自动断开（HTTP/1.1 keep-alive + 超时），不会被慢连接占住线程；收到 `SIGTERM`/`SIGINT` 会停止接收新请求并等待处理完再退出。
 - 非回环地址且没配 token 时，启动会打印一条 WARNING。
+
+
+### 索引持久化
+
+默认每次启动都全量扫盘。工作区大了以后，把索引落到本地 SQLite 可以跳过没变过的文件：
+
+```toml
+[engine]
+cache_path = "/var/lib/ctxe/index.sqlite"   # 或命令行 --cache /var/lib/ctxe/index.sqlite
+```
+
+- 启动时先算一遍源文件签名（每个文件的 `mtime` + `size`，加上 sources 配置）；与缓存里的一致就直接加载 chunk，**不读文件内容**。
+- 任何文件变化、增删或 sources 配置改动都会让签名失效 → 自动回退全量扫描并重写缓存。
+- 缓存文件损坏、无法写、或没有权限时**静默回退**到扫描：缓存只是加速，不参与正确性。
+- `ctxe refresh`（`serve --watch` / `/v1/reindex`）之后会把新状态写回缓存，下一个进程直接复用。
 
 ### MCP
 
@@ -153,7 +170,8 @@ ctxe serve --host 0.0.0.0 --port 8787 --token "$CTXE_TOKEN"
 ```
 
 暴露的工具：`context_search`、`context_assemble`、`context_compress`、`context_decompress`、
-`context_archive_search`、`context_cache_report`、`context_stats`。
+`context_archive_search`、`context_cache_report`、`context_stats`、`context_sources`、`context_feedback`。
+单行 JSON-RPC 超过 8 MB 会直接回 `-32600 request too large` 并继续读下一行，不会把整行缓进内存。
 
 ## 蒸馏成上下文小模型
 
@@ -322,6 +340,56 @@ $ ctxe pack "预算" --budget 80 --json | jq .violations
 $ ctxe pack "预算" --budget 80 --strict
 error: protected group skill:context-engineering needs 236 tokens, 15 left (budget=80)
 ```
+
+## 静态源与动态源
+
+输入源在外部接口上只分两类，区别不是格式，而是**什么时候需要重建索引**：
+
+| 类别 | 什么时候变 | 典型来源 | 索引策略 |
+| --- | --- | --- | --- |
+| `static` | 只有人改文件时才变 | 项目文档、指令文件（AGENTS.md / CLAUDE.md）、技能手册 | 索引一次；`refresh` 只补扫 `mtime`/`size` 变了的文件 |
+| `dynamic` | 引擎运行期间自己会变 | 会话日志（append-only）、agent 会重写的记忆文件 | 按需/定时 `refresh`；append-only 的只读新增字节 |
+
+适配器自带默认分类：`files` / `skills` 是 `static`，`memory` / `session` / `dsh_session` 是 `dynamic`。
+`[[sources]]` 里写 `class = "static"` 或 `class = "dynamic"` 可以覆盖；不写等于 `auto`（跟随适配器）。
+
+接口上能看到这个区分：
+
+- `GET /v1/sources`（`ctxe sources`）每个源带 `class`、`chunks`、`tokens`，并额外给出 `by_class` 分组。
+- `GET /v1/stats`（`ctxe stats`、MCP `context_stats`）多一个 `by_class`：每类的源数 / 块数 / token 数。
+- `search` / `assemble` 支持 `classes`（HTTP 也认 `class`），只从某一类里取；MCP 新增 `context_sources` 工具。
+- 每个 chunk 的 `metadata` 带 `source_class` 与 `source_key`，pack 里能直接分清哪条是静态规则、哪条是运行时内容。
+- `assemble` 的结果带 `by_class`：这个 pack 里 static / dynamic 各占多少块、多少 token（`/v1/assemble` 的 JSON 和文本响应都有）。
+
+刷新也跟着分类走：`auto_refresh = true` 时只在检索前重扫 dynamic 源（static 是人改的，不必每次查都扫）；
+要连 static 一起刷就再加 `auto_refresh_static = true`，而配置里一个 dynamic 源都没有时自动退回全量刷新。
+`POST /v1/reindex` 可以带 `classes` 只刷一类，`ctxe serve --watch` 默认也只刷 dynamic，`--watch-class` 覆盖。
+
+## 自进化（可选，默认关）
+
+引擎可以按反馈学习**每种上下文 kind 的排序权重**，但这是显式开启、范围很窄的功能：
+
+```toml
+[evolution]
+enabled = false          # 默认关：不记录、不学习、不提升
+min_samples = 20         # 少于这个样本数不允许 promote
+ema_alpha = 0.20         # 每步向目标权重靠拢的比例
+max_step = 0.20          # 单次 promote 每个权重最多变化 ±20%
+path = "~/.context-engine/evolution.json"   # 状态文件；不给就放索引缓存旁边
+```
+
+开启后：
+
+- `assemble` 返回的 pack 带 `pack_id`；调用方用 `POST /v1/feedback` 上报这次实际用了/引用了/改写了/否决了哪些 chunk（MCP 对应 `context_feedback`）。
+- `GET /v1/evolution` 看当前版本、样本数、权重和历史；`POST /v1/evolution/preview` 只算候选权重不生效；`POST /v1/evolution/promote` 显式提升，写入状态文件并把版本号 +1，保留最近 5 个旧版本可回滚。
+- 关掉时所有写接口返回 `409 EvolutionDisabled`，`pack_id` 为空，磁盘上不会出现状态文件。
+
+边界（故意的）：
+
+- 只动排序权重，**不改代码、不改 prompt、不写 MEMORY.md / SKILL.md**；
+- 反馈必须是外部信号（调用方实际用了什么），不是模型自评；
+- 每次提升都有样本数、版本与历史，不能静默漂移；
+- `min_samples` 与 `max_step` 限制单次数据的影响，避免一次反馈把排序带偏。
 
 ## 设计不变量
 
@@ -531,7 +599,8 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 覆盖：IR 往返、分块、四类 source、排序、去重、预算、截断、持久化、HTTP、MCP 全链路、蒸馏数据、压缩指标；
 以及技能原子性、工具/资源解析与可用工具过滤、`ProtectionError`、`allow-overflow`、代码块保留与
 `verify_preservation` 零丢失校验。检索契约、实体关联、融合排序与插件加载。增量刷新：追加/修改/删除、
-自动刷新节流、行级 append-only；可逆压缩归档与模型后端契约；DSH 会话 zstd 读取；provider 上报的前缀缓存命中率；离线基准自身的确定性。共 99 个测试。
+自动刷新节流、行级 append-only；可逆压缩归档与模型后端契约；DSH 会话 zstd 读取；provider 上报的前缀缓存命中率；离线基准自身的确定性；
+静态/动态源分类与过滤、按类增量刷新、可选自进化。共 150 个测试。
 
 ## 现状与边界
 

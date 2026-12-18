@@ -105,6 +105,8 @@ class McpTest(unittest.TestCase):
                 "context_archive_search",
                 "context_cache_report",
                 "context_stats",
+                "context_sources",
+                "context_feedback",
             },
         )
         hits = json.loads(responses[3]["result"]["content"][0]["text"])

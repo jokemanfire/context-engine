@@ -120,5 +120,32 @@ class RankerTest(unittest.TestCase):
         self.assertEqual(dropped[0]["reason"], "duplicate")
 
 
+class PipelineCacheTest(unittest.TestCase):
+    def test_refresh_invalidates_a_pipeline_built_against_older_chunks(self):
+        import tempfile
+        from pathlib import Path
+
+        from context_engine.config import Config, SourceSpec
+        from context_engine.engine import ContextEngine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            docs = Path(tmp) / "docs"
+            docs.mkdir()
+            (docs / "a.md").write_text("# a\n\nalpha\n", encoding="utf-8")
+            engine = ContextEngine.from_config(
+                Config(name="cache", sources=[SourceSpec(type="files", path=str(docs))])
+            )
+            engine.index()
+            first = engine._pipeline()
+            self.assertIs(engine._pipeline(), first, "an unchanged index reuses its pipeline")
+
+            (docs / "a.md").write_text("# a\n\nalpha beta\n", encoding="utf-8")
+            before_version = engine._version
+            engine.refresh(force=True)
+            self.assertGreater(engine._version, before_version)
+            self.assertIsNot(engine._pipeline(), first)
+            self.assertEqual(sorted(key[1] for key in engine._pipelines), [engine._version])
+
+
 if __name__ == "__main__":
     unittest.main()

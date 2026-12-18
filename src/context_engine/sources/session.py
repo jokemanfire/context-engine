@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 
-from ..ir import ContextChunk, Kind, Provenance
+from ..ir import ContextChunk, Kind, Provenance, SourceClass
 from .base import Source, read_text
 
 
@@ -52,6 +52,7 @@ def _message(entry: dict[str, Any]) -> tuple[str, str, float | None]:
 
 class SessionSource(Source):
     type = "session"
+    source_class = SourceClass.DYNAMIC
 
     def __init__(self, spec):
         super().__init__(spec)
