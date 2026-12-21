@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .. import __version__
+
 import argparse
 import json
 import sys
@@ -16,6 +18,7 @@ from ..distill.integrity import verify_preservation
 from ..errors import ProtectionError
 from ..distill.train import train as train_model
 from ..engine import ContextEngine
+from ..evolution import EvolutionDisabled, EvolutionError
 from ..ir import Kind
 from ..tokenizer import count_tokens
 from . import http as http_api
@@ -26,8 +29,14 @@ def _common() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("-c", "--config", default=argparse.SUPPRESS, help="path to context-engine.toml")
     parser.add_argument("--root", default=argparse.SUPPRESS, help="directory used for config discovery")
+    parser.add_argument("--version", action="version", version=f"ctxe {__version__}")
     parser.add_argument("--preset", default=argparse.SUPPRESS, choices=["openclaw", "dsh", "default"])
     parser.add_argument("--home", default=argparse.SUPPRESS, help="workspace root for --preset openclaw; DSH deployment root for --preset dsh")
+    parser.add_argument(
+        "--cache",
+        default=argparse.SUPPRESS,
+        help="SQLite cache file for the chunk index (default: none; also [engine] cache_path)",
+    )
     parser.add_argument(
         "--state",
         default=argparse.SUPPRESS,
@@ -46,6 +55,9 @@ def _engine(args: argparse.Namespace) -> ContextEngine:
         cfg = default_config(getattr(args, "root", "."))
     else:
         cfg = load_config(getattr(args, "config", None), root=getattr(args, "root", "."))
+    cache = getattr(args, "cache", None)
+    if cache:
+        cfg.engine.cache_path = str(cache)
     engine = ContextEngine.from_config(cfg)
     state = getattr(args, "state", None)
     if state:
@@ -103,13 +115,18 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 def cmd_sources(args: argparse.Namespace) -> int:
     engine = _engine(args)
-    specs = [s.to_dict() for s in engine.sources]
+    specs = engine.sources_report()
     if args.json:
         _print(specs)
         return 0
     for spec in specs:
         paths = spec["path"] if isinstance(spec["path"], list) else [spec["path"]]
-        print(f"{spec['type']:<8} scope={spec['scope']:<10} priority={spec['priority']:.2f}")
+        chunks = spec.get("chunks", 0)
+        tokens = spec.get("tokens", 0)
+        print(
+            f"{spec['type']:<8} class={spec['class']:<7} scope={spec['scope']:<10}"
+            f" priority={spec['priority']:.2f} chunks={chunks} tokens={tokens}"
+        )
         for path in paths:
             if path:
                 print(f"         {path}")
@@ -131,6 +148,22 @@ def cmd_stats(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_evolution(args: argparse.Namespace) -> int:
+    engine = _engine(args)
+    try:
+        if args.promote:
+            payload = engine.evolution_promote()
+        elif args.preview:
+            payload = engine.evolution_preview()
+        else:
+            payload = engine.evolution_snapshot()
+    except (EvolutionDisabled, EvolutionError) as exc:
+        print(f"evolution: {exc}", file=sys.stderr)
+        return 2
+    _print(payload)
+    return 0
+
+
 def cmd_index(args: argparse.Namespace) -> int:
     engine = _engine(args)
     stats = engine.stats()
@@ -149,6 +182,7 @@ def cmd_search(args: argparse.Namespace) -> int:
         kinds=args.kind,
         scope=args.scope,
         strategies=args.strategy,
+        classes=args.source_class,
     )
     if args.json:
         _print([h.to_dict() for h in hits])
@@ -178,6 +212,7 @@ def cmd_pack(args: argparse.Namespace) -> int:
         available_tools=args.tool,
         strategies=args.strategy,
         min_score=args.min_score,
+        classes=args.source_class,
     )
     if args.json:
         _print(bundle.to_dict())
@@ -392,9 +427,11 @@ def cmd_train(args: argparse.Namespace) -> int:
 def cmd_serve(args: argparse.Namespace) -> int:
     engine = _engine(args)
     if args.watch:
+        watch_classes = args.watch_class or engine._auto_refresh_classes()
+
         def loop() -> None:
             while True:
-                report = engine.refresh(force=True)
+                report = engine.refresh(force=True, classes=watch_classes)
                 if report.get("changed"):
                     print(
                         f"context-engine: refreshed {report['changed']} file(s), "
@@ -413,6 +450,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
         token=getattr(args, "token", None),
         allow_origin=getattr(args, "allow_origin", None),
         access_log=bool(getattr(args, "access_log", False)),
+        max_concurrent=getattr(args, "max_concurrent", None),
+        max_body=getattr(args, "max_body", 2_000_000),
     )
     return 0
 
@@ -464,6 +503,16 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("stats", parents=[_common()], help="index statistics")
     p.set_defaults(func=cmd_stats)
 
+    p = sub.add_parser(
+        "evolution",
+        parents=[_common()],
+        help="opt-in self-evolution: show state, preview, or promote learned weights",
+    )
+    p.add_argument("--preview", action="store_true", help="compute candidate weights without applying")
+    p.add_argument("--promote", action="store_true", help="apply candidate weights and bump the version")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_evolution)
+
     p = sub.add_parser("retrievers", parents=[_common()], help="list retrieval strategies and fusion config")
     p.set_defaults(func=cmd_retrievers)
 
@@ -473,6 +522,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--kind", action="append", choices=[k.value for k in Kind])
     p.add_argument("--scope")
     p.add_argument("--strategy", action="append", help="retrieval strategy override (repeatable)")
+    p.add_argument(
+        "--class",
+        dest="source_class",
+        action="append",
+        choices=["static", "dynamic"],
+        help="restrict to static or dynamic inputs (repeatable)",
+    )
     p.add_argument("--explain", action="store_true", help="show per-strategy score contributions")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_search)
@@ -489,6 +545,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tool", action="append", help="available tool name (repeatable); filters skills that need others")
     p.add_argument("--strategy", action="append", help="retrieval strategy override (repeatable)")
     p.add_argument("--min-score", type=float, default=0.0, help="drop ranked chunks below this fused score")
+    p.add_argument(
+        "--class",
+        dest="source_class",
+        action="append",
+        choices=["static", "dynamic"],
+        help="restrict to static or dynamic inputs (repeatable)",
+    )
     p.set_defaults(func=cmd_pack)
 
     p = sub.add_parser("bench", parents=[_common()], help="run the offline retrieval benchmark")
@@ -571,6 +634,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--watch", action="store_true", help="incrementally re-index changed files")
     p.add_argument("--watch-interval", type=float, default=2.0)
     p.add_argument(
+        "--watch-class",
+        action="append",
+        choices=["static", "dynamic"],
+        help="source class the watch loop rescans (default: only dynamic inputs)",
+    )
+    p.add_argument(
         "--token",
         default=None,
         help="require 'Authorization: Bearer <token>' on every route except health (env CTXE_TOKEN)",
@@ -581,6 +650,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="send Access-Control-Allow-Origin for this origin (off by default)",
     )
     p.add_argument("--access-log", action="store_true", help="log one line per request to stderr")
+    p.add_argument(
+        "--max-concurrent",
+        type=int,
+        default=None,
+        help="bound concurrent assemble/compress calls (default: CPU count); extra requests get 429",
+    )
+    p.add_argument(
+        "--max-body",
+        type=int,
+        default=2_000_000,
+        help="maximum request body in bytes (default 2000000); larger bodies get 413",
+    )
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("mcp", parents=[_common()], help="MCP stdio server")
@@ -597,7 +678,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return int(args.func(args) or 0)
+    try:
+        return int(args.func(args) or 0)
+    except FileNotFoundError as exc:
+        print(f"ctxe: no such file: {exc.filename}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError) as exc:
+        print(f"ctxe: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

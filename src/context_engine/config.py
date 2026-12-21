@@ -13,8 +13,24 @@ except ModuleNotFoundError:  # pragma: no cover - Python 3.10
     import tomli as tomllib  # type: ignore[no-redef]
 
 from .compressors import CompressSpec
+from .evolution import EvolutionConfig
+from .ir import SourceClass
 from .rank import DEFAULT_KIND_WEIGHTS, DEFAULT_MIX
 from .retrieval import RetrievalConfig
+
+#: `class` values a source spec may carry. `auto` defers to the adapter.
+SOURCE_CLASS_AUTO = "auto"
+SOURCE_CLASSES = (SOURCE_CLASS_AUTO, SourceClass.STATIC.value, SourceClass.DYNAMIC.value)
+
+
+def normalize_source_class(value: Any, where: str = "sources") -> str:
+    """Validate a configured source class; ``auto`` means "adapter default"."""
+    text = str(value).strip().lower() if value is not None else SOURCE_CLASS_AUTO
+    if text not in SOURCE_CLASSES:
+        raise ValueError(
+            f"{where}: class must be one of {', '.join(SOURCE_CLASSES)} (got {value!r})"
+        )
+    return text
 
 
 @dataclass
@@ -23,6 +39,10 @@ class SourceSpec:
     path: str | list[str] | None = None
     scope: str = "global"
     priority: float = 0.5
+    #: `static`, `dynamic`, or `auto` (the adapter decides). This is the
+    #: interface-level split between inputs that only change when an operator
+    #: edits them and inputs that change while the engine runs.
+    source_class: str = SOURCE_CLASS_AUTO
     options: dict[str, Any] = field(default_factory=dict)
 
     def paths(self) -> list[str]:
@@ -38,6 +58,7 @@ class SourceSpec:
             "path": self.path,
             "scope": self.scope,
             "priority": self.priority,
+            "class": self.source_class,
             "options": self.options,
         }
 
@@ -50,6 +71,7 @@ class SourceSpec:
             lines.append(f'path = "{_esc(self.path)}"')
         lines.append(f'scope = "{_esc(self.scope)}"')
         lines.append(f"priority = {float(self.priority):.2f}")
+        lines.append(f'class = "{_esc(self.source_class)}"')
         for key, value in self.options.items():
             if isinstance(value, bool):
                 lines.append(f"{key} = {'true' if value else 'false'}")
@@ -90,7 +112,15 @@ class EngineConfig:
     mix: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_MIX))
     retrieval: RetrievalConfig = field(default_factory=RetrievalConfig)
     auto_refresh: bool = False
+    #: When true, the automatic refresh also rescans static sources. Off by
+    #: default: static content only changes when an operator edits it, so a
+    #: search-time rescan of it is wasted work (a stack with no dynamic source
+    #: still refreshes everything).
+    auto_refresh_static: bool = False
     refresh_interval_seconds: float = 2.0
+    #: Optional SQLite file that caches the last published chunk list, so a
+    #: restart only rescans files whose (mtime, size) changed.
+    cache_path: str | None = None
     # How many ranked chunks assemble() feeds into near-duplicate suppression.
     # The greedy packer can never place more than budget/12 chunks, so deduping
     # the whole corpus is wasted O(n^2) work on large indexes (local patch).
@@ -115,8 +145,12 @@ class EngineConfig:
             cfg.compress = CompressSpec.from_dict(data["compress"])
         if "auto_refresh" in data:
             cfg.auto_refresh = bool(data["auto_refresh"])
+        if "auto_refresh_static" in data:
+            cfg.auto_refresh_static = bool(data["auto_refresh_static"])
         if "refresh_interval_seconds" in data:
             cfg.refresh_interval_seconds = float(data["refresh_interval_seconds"])
+        if data.get("cache_path"):
+            cfg.cache_path = str(data["cache_path"])
         if isinstance(data.get("kind_weights"), dict):
             cfg.kind_weights.update({str(k): float(v) for k, v in data["kind_weights"].items()})
         if isinstance(data.get("mix"), dict):
@@ -134,10 +168,12 @@ class EngineConfig:
             "mix": self.mix,
             "retrieval": self.retrieval.to_dict(),
             "auto_refresh": self.auto_refresh,
+            "auto_refresh_static": self.auto_refresh_static,
             "refresh_interval_seconds": self.refresh_interval_seconds,
             "dedupe_candidates": self.dedupe_candidates,
             "archive_dir": self.archive_dir,
             "compress": self.compress.to_dict(),
+            **({"cache_path": self.cache_path} if self.cache_path else {}),
         }
 
 
@@ -145,6 +181,9 @@ class EngineConfig:
 class Config:
     sources: list[SourceSpec] = field(default_factory=list)
     engine: EngineConfig = field(default_factory=EngineConfig)
+    #: Opt-in self-evolution of the ranker's per-kind weights. Disabled by
+    #: default; nothing is learned or promoted until `enabled = true`.
+    evolution: EvolutionConfig = field(default_factory=EvolutionConfig)
     name: str = "context-engine"
     path: str | None = None
 
@@ -158,18 +197,30 @@ class Config:
             # "doc"`) and may also come from a nested `[sources.options]` table;
             # both forms must survive a write/read round-trip.
             options = dict(item.get("options") or {})
-            options.update({k: v for k, v in item.items() if k not in known})
-            spec = SourceSpec(
-                **{k: v for k, v in item.items() if k in known and k != "options"},
-                options=options,
-            )
+            options.update({
+                k: v for k, v in item.items() if k not in known and k != "class"
+            })
+            fields = {k: v for k, v in item.items() if k in known and k != "options"}
+            # `class` is the TOML spelling of `source_class` (`class` is a
+            # Python keyword, so the dataclass field cannot use it).
+            fields["source_class"] = normalize_source_class(item.get("class"), "sources")
+            spec = SourceSpec(**fields, options=options)
             if base is not None:
                 spec.path = _rebase(spec.path, base)
             sources.append(spec)
         engine = EngineConfig.from_dict(data.get("engine", {}))
         if isinstance(data.get("retrieval"), dict):
             engine.retrieval = RetrievalConfig.from_dict(data["retrieval"])
-        return cls(sources=sources, engine=engine, name=data.get("name", "context-engine"), path=path)
+        evolution = EvolutionConfig.from_dict(data.get("evolution") or {})
+        if evolution.path and base is not None:
+            evolution.path = _rebase(evolution.path, base)
+        return cls(
+            sources=sources,
+            engine=engine,
+            evolution=evolution,
+            name=data.get("name", "context-engine"),
+            path=path,
+        )
 
     def to_toml(self) -> str:
         lines = [
@@ -182,7 +233,9 @@ class Config:
             f"dup_threshold = {self.engine.dup_threshold:.2f}",
             f"half_life_days = {self.engine.half_life_days:.1f}",
             f"auto_refresh = {'true' if self.engine.auto_refresh else 'false'}",
+            f"auto_refresh_static = {'true' if self.engine.auto_refresh_static else 'false'}",
             f"refresh_interval_seconds = {self.engine.refresh_interval_seconds:.1f}",
+            *([f'cache_path = "{_esc(self.engine.cache_path)}"'] if self.engine.cache_path else []),
             "",
             "[engine.kind_weights]",
         ]
@@ -206,6 +259,14 @@ class Config:
             lines.append("[retrieval.weights]")
             for name, weight in self.engine.retrieval.weights.items():
                 lines.append(f"{name} = {float(weight):.2f}")
+        lines.append("")
+        lines.append("[evolution]")
+        lines.append(f"enabled = {'true' if self.evolution.enabled else 'false'}")
+        lines.append(f"min_samples = {int(self.evolution.min_samples)}")
+        lines.append(f"ema_alpha = {self.evolution.ema_alpha:.2f}")
+        lines.append(f"max_step = {self.evolution.max_step:.2f}")
+        if self.evolution.path:
+            lines.append(f'path = "{_esc(self.evolution.path)}"')
         lines.append("")
         for spec in self.sources:
             lines.append(spec.to_toml())

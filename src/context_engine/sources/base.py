@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Iterable
 
-from ..ir import ContextChunk
+from ..ir import ContextChunk, SourceClass
 
 _HEADING = re.compile(r"^(#{1,4})\s+(.*\S)\s*$")
 
@@ -71,6 +71,9 @@ def read_text(path: Path, limit: int = 1_000_000) -> str:
 class Source:
     type = "base"
     supports_append = False
+    #: Static unless the adapter says otherwise: content that changes while
+    #: the engine runs (sessions, agent-written memory) must declare DYNAMIC.
+    source_class = SourceClass.STATIC
 
     def __init__(self, spec):
         self.spec = spec

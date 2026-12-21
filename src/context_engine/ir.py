@@ -24,6 +24,21 @@ class Fidelity(str, Enum):
     COMPRESSIBLE = "compressible"  # prose, transcripts, background docs
 
 
+class SourceClass(str, Enum):
+    """Whether a source changes while the engine runs.
+
+    ``STATIC`` content only changes when an operator edits it (project docs,
+    instruction files, skill manuals): one index is enough, and a running engine
+    never has to poll it. ``DYNAMIC`` content changes on its own (session logs
+    that append, memory files the agent rewrites): a pack served long after
+    indexing may be stale, so the caller decides when to refresh and can tell
+    the two apart in ``/v1/sources`` and ``stats.by_class``.
+    """
+
+    STATIC = "static"
+    DYNAMIC = "dynamic"
+
+
 class Kind(str, Enum):
     INSTRUCTION = "instruction"
     MEMORY = "memory"
@@ -164,10 +179,17 @@ class ContextBundle:
     """A budgeted, provenance-carrying context pack ready for a model call."""
 
     query: str
+    #: Identifier for feedback: a caller reports which chunks it used or
+    #: rejected against this pack. Empty when evolution is disabled.
+    pack_id: str = ""
     chunks: list[PackedChunk] = field(default_factory=list)
     budget_tokens: int = 2000
     used_tokens: int = 0
     dropped: list[dict[str, Any]] = field(default_factory=list)
+    #: Chunk count and token cost per source class (`static` / `dynamic`), so a
+    #: caller can see how much of the budget is operator-owned context and how
+    #: much is runtime content that may be fresher or staler than it looks.
+    by_class: dict[str, dict[str, int]] = field(default_factory=dict)
     violations: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     truncated: bool = False
@@ -209,12 +231,14 @@ class ContextBundle:
     def to_dict(self) -> dict[str, Any]:
         return {
             "query": self.query,
+            **({"pack_id": self.pack_id} if self.pack_id else {}),
             "budget_tokens": self.budget_tokens,
             "used_tokens": self.used_tokens,
             "dropped": self.dropped,
             "violations": self.violations,
             "warnings": self.warnings,
             "truncated": self.truncated,
+            "by_class": self.by_class,
             "chunks": [p.to_dict() for p in self.chunks],
             "text": self.render(),
         }

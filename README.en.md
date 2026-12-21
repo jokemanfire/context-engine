@@ -24,6 +24,70 @@ difference as `kind / scope / priority / provenance` metadata and share one rank
 one dedupe pass, one hard budget, one distillation path. Separate systems duplicate
 facts, each estimate tokens differently, and cannot be compressed as a whole.
 
+## Static vs dynamic sources
+
+Every source is one of two classes, and the class decides *when the index has to
+be rebuilt*, not how it is parsed:
+
+- **static** — changes only when an operator edits it: project docs, instruction
+  files, skill manuals. Index once; `refresh` only rescans files whose
+  `(mtime, size)` changed.
+- **dynamic** — changes while the engine runs: session logs that append and
+  memory files the agent rewrites. Needs a refresh (on demand, on an interval,
+  or on append); an append-only session only reads the new bytes.
+
+Adapters declare a default (`files` / `skills` are static; `memory` / `session` /
+`dsh_session` are dynamic), and a source can override it with
+`class = "static"` or `class = "dynamic"` in its `[[sources]]` entry; omitting it
+means `auto` (follow the adapter).
+
+The split is visible from outside:
+
+- `GET /v1/sources` (`ctxe sources`) carries `class`, `chunks` and `tokens` per
+  source, plus a `by_class` split.
+- `GET /v1/stats` (`ctxe stats`, MCP `context_stats`) adds `by_class` with
+  sources / chunks / tokens per class.
+- `search` and `assemble` take `classes` (HTTP also accepts `class`) to stay
+  inside one class, and the MCP server gained a `context_sources` tool.
+- Each chunk's `metadata` records `source_class` and `source_key`, so a pack
+  shows which lines are operator-owned rules and which came from runtime
+  content.
+- An assembled pack carries `by_class`: how many chunks and tokens it spent on
+  static vs dynamic input (in `/v1/assemble` JSON and text responses).
+
+Refresh follows the classes: with `auto_refresh = true`, a search rescans
+dynamic inputs only (static content changes when a human edits it); add
+`auto_refresh_static = true` to include them, and a stack with no dynamic source
+falls back to a full refresh. `POST /v1/reindex` accepts `classes`, and
+`ctxe serve --watch` refreshes dynamic inputs unless `--watch-class` says
+otherwise.
+
+## Self-evolution (opt-in, off by default)
+
+The engine can learn per-kind ranking weights from feedback, but only when the
+operator turns it on:
+
+```toml
+[evolution]
+enabled = false        # default: nothing is recorded, learned, or promoted
+min_samples = 20       # refuse to promote below this many samples
+ema_alpha = 0.20       # how far each step moves toward the target
+max_step = 0.20        # a single promote changes each weight by at most ±20%
+```
+
+With it enabled, `assemble` returns a `pack_id`; `POST /v1/feedback`
+(`context_feedback` over MCP) reports which chunks were used, cited, edited, or
+rejected. `GET /v1/evolution` shows the version, samples, weights and history,
+`POST /v1/evolution/preview` computes a candidate without applying it, and
+`POST /v1/evolution/promote` applies it, bumps the version, and keeps the last
+five versions for rollback. While disabled, the write endpoints answer
+`409 EvolutionDisabled`, packs carry no id, and no state file is written.
+
+Deliberately narrow: only ranking weights move — never code, prompts,
+`MEMORY.md`, or skills; feedback must be an external signal rather than the
+model grading itself; `min_samples` and `max_step` bound how far one batch of
+feedback can push the order.
+
 ## Quick start
 
 ```bash
@@ -36,7 +100,7 @@ ctxe train --dataset data/ctx-sft.jsonl --dry-run
 
 ## Status
 
-99 tests, no runtime dependencies, no trained weights included.
+150 tests, no runtime dependencies, no trained weights included.
 Session transcripts support two granularities: `window` (default, N turns per
 chunk) and `line` (one chunk per JSONL line, append-only with stable ids).
 They are indexed incrementally: file `(mtime, size)` signatures,
@@ -226,7 +290,8 @@ context.
 The other direction is to mount the engine as an MCP server for DSH agents
 (`ctxe mcp`), which exposes `context_search`, `context_assemble`,
 `context_compress`, `context_decompress`, `context_archive_search`,
-`context_cache_report` and `context_stats`. The preset indexes DSH's assets; the
+`context_cache_report`, `context_stats`, `context_sources` and `context_feedback`.
+The preset indexes DSH's assets; the
 MCP server lets an agent ask for a cited pack on demand. Out of scope: changing
 DSH's assembly or compaction, write-back, or importing its context plugins —
 this repository keeps one intermediate representation and one assembler.
@@ -247,11 +312,30 @@ ctxe serve --host 0.0.0.0 --port 8787 --token "$CTXE_TOKEN"
 Every route except `/healthz` and `/v1/health` then requires
 `Authorization: Bearer <token>` (constant-time comparison), otherwise `401`
 with `WWW-Authenticate`. CORS is off unless `--allow-origin` names one origin,
-which also answers `OPTIONS` preflight. Bodies over 2 MB get `413` without
-being read; malformed JSON or out-of-range fields get `400`; a known route with
-the wrong method gets `405`; unknown paths get `404`. `--access-log` writes one
-line per request to stderr, and binding a non-loopback address without a token
+which also answers `OPTIONS` preflight. Bodies over 2 MB (or the `--max-body` value) get `413` without being read; malformed JSON or out-of-range fields get `400`; a known route with
+the wrong method gets `405`; unknown paths get `404`. `/metrics` serves Prometheus text (`ctxe_chunks`, `ctxe_requests_total`,
+`ctxe_responses_total{status=...}`, duration sum/count, `ctxe_inflight`).
+`--access-log` writes one line per request to stderr, idle connections time out
+after 30 seconds, `SIGTERM`/`SIGINT` drain the server, and binding a non-loopback address without a token
 prints a startup warning.
+
+### Index cache
+
+By default every start scans all sources. For a large workspace, persist the
+chunk index to a local SQLite file:
+
+```toml
+[engine]
+cache_path = "/var/lib/ctxe/index.sqlite"   # or --cache /var/lib/ctxe/index.sqlite
+```
+
+On start the engine fingerprints every source file (`mtime` + `size`, plus the
+source configuration) and loads the cached chunks when nothing changed, without
+reading file contents. A changed, added or removed file invalidates the
+fingerprint and falls back to a full scan that rewrites the cache. A corrupt,
+read-only or unwritable cache falls back silently: it is an optimization, never
+a correctness dependency. After an incremental refresh (`serve --watch`,
+`/v1/reindex`) the new state is written back for the next process.
 
 ### Install as a DSH plugin
 
