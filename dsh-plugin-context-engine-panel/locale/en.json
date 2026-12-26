@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Context Engine panel",
+    "description": "Visualize context-engine data inside DSH Web: index stats and sources, retrieval and assembly, chunks, archive, and prompt-cache reports.",
+    "detail": "docs/DETAIL.md"
+  }
+}

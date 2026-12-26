@@ -267,3 +267,10 @@ The bundle is a thin bridge: it starts `ctxe mcp` through DSH's MCP client and
 does not include the engine. See [`dsh-plugin/README.md`](dsh-plugin/README.md)
 for `CTXE_BIN`, `CTXE_CONFIG` and the other configuration options. The PyPI
 package named `context-engine` is a different project.
+
+A Web dashboard bundle lives in
+[`dsh-plugin-context-engine-panel/`](dsh-plugin-context-engine-panel/). It reads
+the same index through the `/v1/chunks`, `/v1/archive`, and `/v1/cache` HTTP
+routes and can be opened from **Settings → Context Engine**, the right sidebar,
+or the composer **引擎** button. See that directory's README for the `root`
+setting.

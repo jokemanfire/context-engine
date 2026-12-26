@@ -20,7 +20,9 @@ import json
 import os
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from ..distill.compress import load_student
@@ -38,6 +40,9 @@ ROUTES: dict[str, frozenset[str]] = {
     "/v1/stats": frozenset({"GET"}),
     "/v1/retrievers": frozenset({"GET"}),
     "/v1/sources": frozenset({"GET"}),
+    "/v1/chunks": frozenset({"GET"}),
+    "/v1/archive": frozenset({"GET"}),
+    "/v1/cache": frozenset({"GET"}),
     "/v1/search": frozenset({"GET", "POST"}),
     "/v1/assemble": frozenset({"POST"}),
     "/v1/compress": frozenset({"POST"}),
@@ -69,6 +74,45 @@ def _int(payload: dict, *names: str, default: int, minimum: int, maximum: int) -
     return value
 
 
+def _float(payload: dict, *names: str, default: float, minimum: float, maximum: float) -> float:
+    """First present key as an in-range float; anything else is a 400."""
+    raw = next((payload[name] for name in names if payload.get(name) is not None), default)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise BadRequest(f"{names[0]} must be a number") from exc
+    if value < minimum or value > maximum:
+        raise BadRequest(f"{names[0]} must be between {minimum} and {maximum}")
+    return value
+
+
+def _kinds(raw) -> list[str] | None:
+    """Normalize kind/kinds from a query string or JSON body."""
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, str):
+        items = [part.strip() for part in raw.split(",") if part.strip()]
+    elif isinstance(raw, (list, tuple, set)):
+        items = [str(part).strip() for part in raw if str(part).strip()]
+    else:
+        return None
+    return items or None
+
+
+def _preview(text: str, limit: int = 280) -> str:
+    flat = " ".join(str(text or "").split())
+    return flat if len(flat) <= limit else flat[:limit].rstrip() + "…"
+
+
+def _chunk_summary(chunk) -> dict:
+    """List-view projection of a chunk: metadata plus a short preview, no full content."""
+    data = chunk.to_dict()
+    data.pop("content", None)
+    data["preview"] = _preview(chunk.content)
+    data["content_chars"] = len(chunk.content)
+    return data
+
+
 class ContextAPI:
     def __init__(
         self,
@@ -80,6 +124,10 @@ class ContextAPI:
         self.lock = threading.Lock()
         self.token = token or None
         self.allow_origin = allow_origin or None
+        # cache_report() decompresses every DSH session log, so memoize it.
+        self._cache_report_lock = threading.Lock()
+        self._cache_reports: dict[tuple[float, int], tuple[float, dict]] = {}
+        self._cache_report_ttl = 300.0
 
     # -- auth -------------------------------------------------------------
     def authorize(self, path: str, headers) -> bool:
@@ -108,6 +156,96 @@ class ContextAPI:
             }
         if path == "/v1/sources":
             return 200, {"sources": [s.to_dict() for s in self.engine.sources]}
+        if path == "/v1/chunks":
+            chunks = self.engine.ensure_index()
+            term = str(query.get("q") or "").strip().lower()
+            kinds = _kinds(query.get("kind") or query.get("kinds"))
+            scope = query.get("scope") or None
+            page = _int(query, "page", default=1, minimum=1, maximum=1_000_000)
+            page_size = _int(query, "page_size", "limit", default=50, minimum=1, maximum=200)
+            selected = []
+            counts: dict[str, int] = {}
+            scope_counts: dict[str, int] = {}
+            for chunk in chunks:
+                # Counts describe the whole corpus so the UI filters can show
+                # every available option, independent of the active filters.
+                counts[chunk.kind.value] = counts.get(chunk.kind.value, 0) + 1
+                scope_counts[chunk.scope] = scope_counts.get(chunk.scope, 0) + 1
+                if kinds and chunk.kind.value not in kinds:
+                    continue
+                if scope and chunk.scope != scope:
+                    continue
+                if term:
+                    haystack = " ".join(
+                        (
+                            chunk.title,
+                            chunk.content,
+                            chunk.provenance.source,
+                            chunk.provenance.path or "",
+                            " ".join(chunk.tags),
+                        )
+                    ).lower()
+                    if term not in haystack:
+                        continue
+                selected.append(chunk)
+            total = len(selected)
+            start = (page - 1) * page_size
+            rows = [_chunk_summary(c) for c in selected[start : start + page_size]]
+            return 200, {
+                "total": total,
+                "page": page,
+                "page_size": page_size,
+                "pages": max(1, (total + page_size - 1) // page_size),
+                "kind_counts": dict(sorted(counts.items())),
+                "scope_counts": dict(sorted(scope_counts.items())),
+                "chunks": rows,
+            }
+        if path == "/v1/archive":
+            archive = self.engine.archive
+            if archive is None:
+                return 404, {"error": "archive is not configured"}
+            limit = _int(query, "limit", default=20, minimum=1, maximum=100)
+            term = str(query.get("q") or "").strip()
+            stats = archive.stats()
+            if term:
+                return 200, {
+                    "stats": stats,
+                    "query": term,
+                    "entries": self.engine.archive_search(term, limit=limit),
+                }
+            entries = [entry.to_dict() for entry in archive.entries()[:limit]]
+            return 200, {"stats": stats, "query": "", "entries": entries}
+        if path.startswith("/v1/archive/"):
+            archive = self.engine.archive
+            if archive is None:
+                return 404, {"error": "archive is not configured"}
+            entry_id = path.rsplit("/", 1)[-1]
+            entry = archive.get(entry_id)
+            if entry is None:
+                return 404, {"error": "archive entry not found", "id": entry_id}
+            return 200, {"entry": entry.to_dict(), "text": archive.text(entry_id)}
+        if path == "/v1/cache":
+            from ..session_stats import cache_report
+
+            days = _float(query, "days", default=14.0, minimum=0.01, maximum=3650.0)
+            limit = _int(query, "limit", default=10, minimum=1, maximum=100)
+            key = (days, limit)
+            now = time.time()
+            with self._cache_report_lock:
+                cached = self._cache_reports.get(key)
+                if cached is not None and now - cached[0] < self._cache_report_ttl:
+                    report = cached[1]
+                    age = now - cached[0]
+                    cached_flag = True
+                else:
+                    cached = None
+            if cached is None:
+                report = cache_report(Path.home() / ".dsh", days=days, limit=limit)
+                with self._cache_report_lock:
+                    self._cache_reports[key] = (time.time(), report)
+                age = 0.0
+                cached_flag = False
+            return 200, {"days": days, "limit": limit, "cached": cached_flag, "age_seconds": round(age, 1), **report}
         if path == "/v1/reindex":
             with self.lock:
                 report = self.engine.refresh(force=True)

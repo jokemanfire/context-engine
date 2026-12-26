@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "上下文引擎面板",
+    "description": "在 DSH Web 中查看 context-engine 的索引数据、数据来源、检索与装配结果、内容块、归档和提示词缓存统计。",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,6 @@
+# The host needs the workspace that owns .ctxe/. `root` falls back to the DSH
+# process working directory, so set it (or DSH_CONTEXT_ENGINE_ROOT) when DSH is
+# not started from the workspace. See README.md for the full option list.
+- insert:
+    - id: context-engine-panel
+      name: '@local/dsh-plugin-context-engine-panel'

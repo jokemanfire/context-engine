@@ -4,6 +4,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from context_engine.config import Config, SourceSpec
 from context_engine.engine import ContextEngine
@@ -105,6 +106,85 @@ class HttpApiTest(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         self.assertTrue(payload["hits"])
+
+    def test_chunk_listing_exposes_corpus_counts_and_filters(self):
+        status, payload, _ = self.request("GET", "/v1/chunks?page_size=1", token="s3cret")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["total"], 1)
+        self.assertEqual(payload["pages"], 1)
+        self.assertEqual(payload["kind_counts"], {"doc": 1})
+        self.assertEqual(payload["scope_counts"], {"global": 1})
+        row = payload["chunks"][0]
+        self.assertNotIn("content", row)
+        self.assertIn("preview", row)
+        self.assertGreater(row["content_chars"], 0)
+
+        # Counts describe the whole corpus even when a filter selects nothing.
+        status, payload, _ = self.request("GET", "/v1/chunks?kind=session", token="s3cret")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["total"], 0)
+        self.assertEqual(payload["kind_counts"], {"doc": 1})
+        self.assertEqual(payload["scope_counts"], {"global": 1})
+
+        status, payload, _ = self.request(
+            "GET", "/v1/chunks?kind=doc&scope=global&q=runbook", token="s3cret"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["total"], 1)
+        self.assertEqual(self.request("GET", "/v1/chunks?page_size=0", token="s3cret")[0], 400)
+
+        status, detail, _ = self.request("GET", f"/v1/chunks/{row['id']}", token="s3cret")
+        self.assertEqual(status, 200)
+        self.assertEqual(detail["id"], row["id"])
+        self.assertIn("回滚", detail["content"])
+
+    def test_archive_endpoints_list_search_and_restore(self):
+        self.assertEqual(self.request("GET", "/v1/archive", token="s3cret")[0], 404)
+        self.engine.config.archive_dir = str(Path(self.tmp.name) / "archive")
+        entry, created = self.engine.archive.put(
+            "rollback runbook original",
+            compressed="runbook summary",
+            query="runbook",
+            tags=("test",),
+        )
+        self.assertTrue(created)
+
+        status, payload, _ = self.request("GET", "/v1/archive", token="s3cret")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["stats"]["entries"], 1)
+        self.assertEqual(payload["entries"][0]["id"], entry.id)
+
+        status, payload, _ = self.request("GET", "/v1/archive?q=rollback", token="s3cret")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(payload["entries"]), 1)
+        self.assertEqual(payload["entries"][0]["text"], "rollback runbook original")
+
+        status, payload, _ = self.request("GET", f"/v1/archive/{entry.id}", token="s3cret")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["entry"]["id"], entry.id)
+        self.assertEqual(payload["text"], "rollback runbook original")
+        self.assertEqual(self.request("GET", "/v1/archive/missing", token="s3cret")[0], 404)
+
+    def test_cache_report_is_memoized_and_inputs_are_range_checked(self):
+        report = {
+            "sessions": 2,
+            "requests": 10,
+            "cache_read_tokens": 100,
+            "billed_prompt_tokens": 120,
+            "hit_rate": 0.8,
+            "prefix_breaks": 0,
+            "top_sessions": [],
+        }
+        with patch("context_engine.session_stats.cache_report", return_value=report) as fake:
+            status, first, _ = self.request("GET", "/v1/cache?days=3&limit=5", token="s3cret")
+            self.assertEqual(status, 200)
+            self.assertFalse(first["cached"])
+            self.assertEqual(first["hit_rate"], 0.8)
+            status, second, _ = self.request("GET", "/v1/cache?days=3&limit=5", token="s3cret")
+            self.assertEqual(status, 200)
+            self.assertTrue(second["cached"])
+            self.assertEqual(fake.call_count, 1)
+            self.assertEqual(self.request("GET", "/v1/cache?days=0", token="s3cret")[0], 400)
 
 
 class CorsOriginTest(unittest.TestCase):

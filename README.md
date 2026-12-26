@@ -122,7 +122,9 @@ curl -s localhost:8787/v1/assemble -H 'content-type: application/json' \
   -d '{"query":"预算如何控制","budget":600}' | jq -r .text
 ```
 
-`/v1/search`、`/v1/assemble`、`/v1/compress`、`/v1/distill/dataset`、`/v1/stats`、`/v1/reindex`。
+`/v1/chunks`、`/v1/archive`、`/v1/cache`、`/v1/search`、`/v1/assemble`、`/v1/compress`、`/v1/distill/dataset`、`/v1/stats`、`/v1/reindex`。
+`/v1/chunks` 支持 `q`、`kind`、`scope`、`page`、`page_size`（返回全量 `kind_counts`/`scope_counts`），
+`/v1/archive` 支持 `q` 搜索、`/v1/archive/<id>` 取回原文，`/v1/cache` 按 `days`/`limit` 统计 prompt-cache 命中率（服务端缓存 5 分钟）。
 
 #### 生产部署
 
@@ -600,6 +602,11 @@ dsh plugin --profile web add github:jokemanfire/context-engine#path:/dsh-plugin
 
 它是薄桥接：用 DSH 的 MCP client 启动 `ctxe mcp`，不包含引擎本体。`CTXE_BIN`、`CTXE_CONFIG`
 等配置见 [`dsh-plugin/README.md`](dsh-plugin/README.md)。PyPI 上同名的 `context-engine` 是另一个项目。
+
+同一仓库还提供 Web 可视化面板 [`dsh-plugin-context-engine-panel/`](dsh-plugin-context-engine-panel/)：安装后可在
+DSH Web 的 **设置 → 上下文引擎**、右侧边栏标签或输入框 dock 的 **引擎** 按钮查看索引概览、检索/装配、
+内容库、归档和 prompt-cache 命中率。它复用本仓库新增的 `/v1/chunks`、`/v1/archive`、`/v1/cache`
+HTTP 接口；`root` 等配置见 [`dsh-plugin-context-engine-panel/README.md`](dsh-plugin-context-engine-panel/README.md)。
 
 不在范围内：改 DSH 的装配/压缩逻辑、双向写回、把 DSH 的 context 插件搬进本仓库。本仓库只做
 一种中间表示和一次装配，DSH 仍是它自己的运行时。
