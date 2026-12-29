@@ -15,6 +15,7 @@ except ModuleNotFoundError:  # pragma: no cover - Python 3.10
 from .compressors import CompressSpec
 from .evolution import EvolutionConfig
 from .ir import SourceClass
+from .style_evolution.config import StyleEvolutionConfig
 from .rank import DEFAULT_KIND_WEIGHTS, DEFAULT_MIX
 from .retrieval import RetrievalConfig
 
@@ -184,6 +185,9 @@ class Config:
     #: Opt-in self-evolution of the ranker's per-kind weights. Disabled by
     #: default; nothing is learned or promoted until `enabled = true`.
     evolution: EvolutionConfig = field(default_factory=EvolutionConfig)
+    #: Style self-evolution: learn the user's speaking style from DSH session
+    #: logs and mirror a managed block into AGENTS.md. Disabled by default.
+    style_evolution: StyleEvolutionConfig = field(default_factory=StyleEvolutionConfig)
     name: str = "context-engine"
     path: str | None = None
 
@@ -214,10 +218,19 @@ class Config:
         evolution = EvolutionConfig.from_dict(data.get("evolution") or {})
         if evolution.path and base is not None:
             evolution.path = _rebase(evolution.path, base)
+        style_evolution = StyleEvolutionConfig.from_dict(data.get("style_evolution") or {})
+        if base is not None:
+            if style_evolution.session_root:
+                style_evolution.session_root = str(_rebase_one(style_evolution.session_root, base))
+            if style_evolution.out_dir:
+                style_evolution.out_dir = str(_rebase_one(style_evolution.out_dir, base))
+            if style_evolution.agents_file:
+                style_evolution.agents_file = str(_rebase_one(style_evolution.agents_file, base))
         return cls(
             sources=sources,
             engine=engine,
             evolution=evolution,
+            style_evolution=style_evolution,
             name=data.get("name", "context-engine"),
             path=path,
         )
@@ -267,6 +280,8 @@ class Config:
         lines.append(f"max_step = {self.evolution.max_step:.2f}")
         if self.evolution.path:
             lines.append(f'path = "{_esc(self.evolution.path)}"')
+        lines.append("")
+        lines.append(self.style_evolution.to_toml().rstrip())
         lines.append("")
         for spec in self.sources:
             lines.append(spec.to_toml())

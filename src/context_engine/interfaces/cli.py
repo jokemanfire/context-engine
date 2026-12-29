@@ -45,16 +45,19 @@ def _common() -> argparse.ArgumentParser:
     return parser
 
 
-def _engine(args: argparse.Namespace) -> ContextEngine:
+def _config(args: argparse.Namespace) -> Config:
     preset = getattr(args, "preset", None)
     if preset == "openclaw":
-        cfg = openclaw_preset(getattr(args, "home", None))
-    elif preset == "dsh":
-        cfg = dsh_preset(getattr(args, "home", None))
-    elif preset == "default":
-        cfg = default_config(getattr(args, "root", "."))
-    else:
-        cfg = load_config(getattr(args, "config", None), root=getattr(args, "root", "."))
+        return openclaw_preset(getattr(args, "home", None))
+    if preset == "dsh":
+        return dsh_preset(getattr(args, "home", None))
+    if preset == "default":
+        return default_config(getattr(args, "root", "."))
+    return load_config(getattr(args, "config", None), root=getattr(args, "root", "."))
+
+
+def _engine(args: argparse.Namespace) -> ContextEngine:
+    cfg = _config(args)
     cache = getattr(args, "cache", None)
     if cache:
         cfg.engine.cache_path = str(cache)
@@ -162,6 +165,50 @@ def cmd_evolution(args: argparse.Namespace) -> int:
         return 2
     _print(payload)
     return 0
+
+
+def cmd_style_evolve(args: argparse.Namespace) -> int:
+    from ..style_evolution.evolve import Evolver
+
+    ev_cfg = _config(args).style_evolution
+    if not ev_cfg.enabled and not args.status and args.rollback is None:
+        print("style-evolution 未开启（[style_evolution] enabled = true）", file=sys.stderr)
+        return 2
+    evolver = Evolver(ev_cfg, log=lambda msg: print(f"context-engine: {msg}", file=sys.stderr, flush=True))
+    if args.status:
+        payload = evolver.status()
+    elif args.rollback is not None:
+        payload = evolver.rollback(args.rollback)
+    else:
+        payload = evolver.run_once(force=args.force or args.once)
+    if args.json:
+        _print(payload)
+        return 0 if payload.get("status") != "error" else 2
+    status = payload.get("status")
+    print(
+        f"style-evolution: {status}"
+        + (f" version={payload.get('version')}" if payload.get("version") else "")
+        + (f" samples={payload.get('samples')}" if payload.get("samples") else "")
+    )
+    if payload.get("errors"):
+        for err in payload["errors"]:
+            print(f"  rejected: {err}", file=sys.stderr)
+    if payload.get("error"):
+        print(f"  {payload['error']}", file=sys.stderr)
+    if payload.get("reason"):
+        print(f"  reason: {payload['reason']}")
+    if payload.get("profile"):
+        sys.stdout.write(payload["profile"])
+    return 0 if status != "error" else 2
+
+
+def _start_style_evolution(cfg: Config) -> None:
+    from ..style_evolution.evolve import start_worker
+
+    start_worker(
+        cfg.style_evolution,
+        log=lambda msg: print(f"context-engine: {msg}", file=sys.stderr, flush=True),
+    )
 
 
 def cmd_index(args: argparse.Namespace) -> int:
@@ -426,6 +473,7 @@ def cmd_train(args: argparse.Namespace) -> int:
 
 def cmd_serve(args: argparse.Namespace) -> int:
     engine = _engine(args)
+    _start_style_evolution(_config(args))
     if args.watch:
         watch_classes = args.watch_class or engine._auto_refresh_classes()
 
@@ -457,7 +505,9 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 
 def cmd_mcp(args: argparse.Namespace) -> int:
-    mcp_api.serve(_engine(args))
+    engine = _engine(args)
+    _start_style_evolution(_config(args))
+    mcp_api.serve(engine)
     return 0
 
 
@@ -512,6 +562,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--promote", action="store_true", help="apply candidate weights and bump the version")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_evolution)
+
+    p = sub.add_parser(
+        "style-evolve",
+        parents=[_common()],
+        help="learn the user's speaking style and sync it to AGENTS.md",
+    )
+    p.add_argument("--once", action="store_true", help="run one step now (still saves history/state)")
+    p.add_argument("--force", action="store_true", help="ignore interval / new-message throttles")
+    p.add_argument("--status", action="store_true", help="show the current profile version and history")
+    p.add_argument("--rollback", type=int, metavar="VERSION", help="restore a previous profile version")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_style_evolve)
 
     p = sub.add_parser("retrievers", parents=[_common()], help="list retrieval strategies and fusion config")
     p.set_defaults(func=cmd_retrievers)
