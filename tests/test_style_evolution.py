@@ -82,6 +82,26 @@ class StyleTest(unittest.TestCase):
         fitted = style.fit_profile(profile, 120)
         self.assertLessEqual(count_tokens(style.render_markdown(fitted)), 120)
 
+    def test_noise_openers_vocabulary_and_rules_are_filtered(self):
+        texts = [
+            "一键搭建一下环境",
+            "一键搭建部署脚本",
+            "看下这个 api/relay/agent/setup-deploy 路径",
+            "你必须掉openclaw 我其实希望你直接回复",
+            "你要学习我icenter的回复习惯 尽量以我的口吻回复\n最后末尾加一句 回复为 胡丁洋的分身",
+            "我觉得这个方案不行",
+        ] * 10
+        profile = style.heuristic_profile(texts)
+        profile["version"] = 1
+        md = style.render_markdown(profile)
+        self.assertNotIn("一键搭建", profile["openers"])
+        self.assertNotIn("api/relay/agent/setup-deploy", profile["vocabulary"])
+        self.assertNotIn("常用开头：「一键搭建」", md)
+        self.assertIn("「我觉得」", md)
+        self.assertEqual([r for r in profile["rules"] if "\n" in r], [])
+        self.assertTrue(all("openclaw" not in r for r in profile["rules"]))
+        self.assertEqual(style.validate_profile(profile, texts, 1000), [])
+
     def test_llm_refine_only_touches_summary_habits_vocabulary(self):
         profile = style.heuristic_profile(self.texts)
         profile["version"] = 1

@@ -20,10 +20,18 @@ from ..tokenizer import count_tokens
 from .sessions import SECRET_RE, is_style_sample
 
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
-LATIN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_+#./\-]*")
+LATIN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_+#\-]*")
 CLAUSE_SPLIT = re.compile(r"[\n\r，。！？!?,；;：:、\s]+")
 PARTICLES = "吧呢啊呀哇哈嘛哦咯啦嗯"
-RULE_HINT = re.compile(r"(口吻|语气|说话|回复|措辞|表述|表达|文风)", re.I)
+RULE_HINT = re.compile(r"(口吻|语气|措辞|文风|说话风格|说话方式|回复习惯|回复风格|表达习惯|表达方式)", re.I)
+# Only discourse markers count as openers; task/command stems ("一键搭建...") are not style.
+OPENER_WORDS = tuple(sorted({
+    "我觉得", "我感觉", "我想", "我看", "我理解", "我确认下", "我确认一下",
+    "其实", "不过", "但是", "所以", "然后", "另外", "而且", "还有",
+    "要不", "要么", "这个", "那个", "你看", "你说", "为什么", "怎么",
+    "是不是", "能不能", "有没有", "可以", "麻烦", "先", "行", "好的",
+    "嗯", "哦", "对",
+}, key=len, reverse=True))
 ASCII_STOP = frozenset(
     """the and for you with this that not are is was were be been to of in on at by or if
     it its as an a from we they he she his her their our your my me i but so then than
@@ -81,15 +89,14 @@ def compute_stats(texts: list[str]) -> dict[str, Any]:
 
     openers = Counter()
     for t in texts:
-        first = CLAUSE_SPLIT.split(t.strip(), 1)[0]
-        if len(first) >= 2:
-            openers[first[:4]] += 1
+        first = t.strip()
+        for word in OPENER_WORDS:
+            if first.startswith(word):
+                openers[word] += 1
+                break
 
     min_count = max(2, int(n * 0.02))
-    top_openers = [
-        word for word, count in openers.most_common(30)
-        if count >= min_count and len(CJK_RE.findall(word)) >= 2
-    ][:4]
+    top_openers = [word for word, count in openers.most_common(30) if count >= min_count][:4]
     top_particles = [p for p, c in particles.most_common() if c >= min_count][:4]
 
     return {
@@ -142,7 +149,7 @@ def pick_rules(texts: list[str], max_rules: int = 2, *, max_chars: int = 160) ->
         t = text.strip()
         if t in seen or len(t) > max_chars or not is_style_sample(t):
             continue
-        if SECRET_RE.search(t) or not RULE_HINT.search(t):
+        if "\n" in t or SECRET_RE.search(t) or not RULE_HINT.search(t):
             continue
         seen.add(t)
         picked.append(t)
@@ -291,6 +298,8 @@ def validate_profile(profile: dict[str, Any], corpus: list[str], budget_tokens: 
             if not isinstance(quote, str) or not quote.strip():
                 errors.append(f"{key} contains an empty quote")
                 continue
+            if "\n" in quote:
+                errors.append(f"{key} quote must stay on one line: {quote[:40]!r}")
             if not any(quote in text for text in corpus):
                 errors.append(f"{key} quote is not verbatim from the user: {quote[:40]!r}")
     rendered = render_markdown(profile)
